@@ -80,7 +80,7 @@ STN_YPR = "YPR"
 # Morning corridor trains from Hosur
 MORNING_TRAIN_MEMU = "66596"
 INCOMING_RAKE_MEMU = "66595"
-MORNING_TRAIN_EARLIER_MEMU = "06278"
+MORNING_TRAIN_EARLIER_MEMU = "66584"
 MORNING_TRAIN_EXP = "16212"
 
 # State Constants
@@ -111,15 +111,16 @@ MIN_TRANSIT_TO_HSRA_66595: Dict[str, int] = {
     "HSRA": 0,
 }
 
-MIN_TRANSIT_TO_HSRA_06278: Dict[str, int] = {
-    "DPJ": 90,
-    "PCV": 75,
-    "MZU": 65,
-    "RYC": 50,
-    "PRNT": 25,
+MIN_TRANSIT_TO_HSRA_66584: Dict[str, int] = {
+    "DPJ": 86,
+    "PCV": 70,
+    "MZU": 57,
+    "RYC": 40,
+    "PRNT": 24,
     "KMLM": 13,
     "HSRA": 0,
 }
+MIN_TRANSIT_TO_HSRA_06278 = MIN_TRANSIT_TO_HSRA_66584
 
 MIN_TRANSIT_TO_HSRA_16212: Dict[str, int] = {
     "SA": 150,
@@ -166,6 +167,31 @@ STATION_CODE_ALIASES: Dict[str, str] = {
 
 # Static Corridor Schedules
 CORRIDOR_SCHEDULES: Dict[str, Dict[str, Any]] = {
+    "66584": {
+        "train_no": "66584",
+        "train_name": "Dharmapuri - KSR Bengaluru MEMU",
+        "direction": "MORNING",
+        "origin": "DPJ",
+        "destination": "SBC",
+        "milestone_station": "KMLM",
+        "stations": [
+            {"code": "DPJ", "name": "DHARMAPURI", "sta": "Source", "std": "05:00", "halt": 0, "day": 1},
+            {"code": "PCV", "name": "PALAKKODU", "sta": "05:16", "std": "05:17", "halt": 1, "day": 1},
+            {"code": "MZU", "name": "MARANDAHALLI", "sta": "05:29", "std": "05:30", "halt": 1, "day": 1},
+            {"code": "RYC", "name": "RAYAKKOTTAI", "sta": "05:46", "std": "05:47", "halt": 1, "day": 1},
+            {"code": "PRNT", "name": "PERIYANAGATHUNAI", "sta": "06:02", "std": "06:03", "halt": 1, "day": 1},
+            {"code": "KMLM", "name": "KELAMANGALAM", "sta": "06:13", "std": "06:14", "halt": 1, "day": 1},
+            {"code": "HSRA", "name": "HOSUR", "sta": "06:26", "std": "06:27", "halt": 1, "day": 1},
+            {"code": "AEK", "name": "ANEKAL ROAD", "sta": "06:41", "std": "06:42", "halt": 1, "day": 1},
+            {"code": "HLE", "name": "HEELALIGE", "sta": "06:51", "std": "06:52", "halt": 1, "day": 1},
+            {"code": "CRLM", "name": "KARMELARAM", "sta": "07:01", "std": "07:02", "halt": 1, "day": 1},
+            {"code": "BLRR", "name": "BELANDUR ROAD", "sta": "07:06", "std": "07:07", "halt": 1, "day": 1},
+            {"code": "BYPL", "name": "BAIYAPPANAHALLI", "sta": "07:18", "std": "07:19", "halt": 1, "day": 1},
+            {"code": "BNCE", "name": "BENGALURU EAST", "sta": "07:24", "std": "07:25", "halt": 1, "day": 1},
+            {"code": "BNC", "name": "BANGALORE CANT", "sta": "07:34", "std": "07:35", "halt": 1, "day": 1},
+            {"code": "SBC", "name": "KSR BENGALURU", "sta": "08:30", "std": "Destination", "halt": 0, "day": 1},
+        ],
+    },
     "06278": {
         "train_no": "06278",
         "train_name": "Dharmapuri - KSR Bengaluru MEMU",
@@ -175,19 +201,20 @@ CORRIDOR_SCHEDULES: Dict[str, Dict[str, Any]] = {
         "milestone_station": "KMLM",
         "stations": [
             {"code": "DPJ", "name": "DHARMAPURI", "sta": "Source", "std": "05:00", "halt": 0, "day": 1},
-            {"code": "PCV", "name": "PALAKKODU", "sta": "05:21", "std": "05:22", "halt": 1, "day": 1},
-            {"code": "MZU", "name": "MARANDAHALLI", "sta": "05:34", "std": "05:35", "halt": 1, "day": 1},
-            {"code": "RYC", "name": "RAYAKKOTTAI", "sta": "05:51", "std": "05:52", "halt": 1, "day": 1},
-            {"code": "KMLM", "name": "KELAMANGALAM", "sta": "06:12", "std": "06:13", "halt": 1, "day": 1},
-            {"code": "HSRA", "name": "HOSUR", "sta": "07:05", "std": "07:07", "halt": 2, "day": 1},
-            {"code": "AEK", "name": "ANEKAL ROAD", "sta": "07:22", "std": "07:23", "halt": 1, "day": 1},
-            {"code": "HLE", "name": "HEELALIGE", "sta": "07:33", "std": "07:34", "halt": 1, "day": 1},
-            {"code": "CRLM", "name": "CARMELARAM", "sta": "07:44", "std": "07:45", "halt": 1, "day": 1},
-            {"code": "BLRR", "name": "BELANDUR ROAD", "sta": "07:51", "std": "07:52", "halt": 1, "day": 1},
-            {"code": "BYPL", "name": "BAIYAPPANAHALLI", "sta": "08:08", "std": "08:10", "halt": 2, "day": 1},
-            {"code": "BNCE", "name": "BENGALURU EAST", "sta": "08:15", "std": "08:16", "halt": 1, "day": 1},
-            {"code": "BNC", "name": "BANGALORE CANT", "sta": "08:24", "std": "08:25", "halt": 1, "day": 1},
-            {"code": "SBC", "name": "KSR BENGALURU", "sta": "08:50", "std": "Destination", "halt": 0, "day": 1},
+            {"code": "PCV", "name": "PALAKKODU", "sta": "05:16", "std": "05:17", "halt": 1, "day": 1},
+            {"code": "MZU", "name": "MARANDAHALLI", "sta": "05:29", "std": "05:30", "halt": 1, "day": 1},
+            {"code": "RYC", "name": "RAYAKKOTTAI", "sta": "05:46", "std": "05:47", "halt": 1, "day": 1},
+            {"code": "PRNT", "name": "PERIYANAGATHUNAI", "sta": "06:02", "std": "06:03", "halt": 1, "day": 1},
+            {"code": "KMLM", "name": "KELAMANGALAM", "sta": "06:13", "std": "06:14", "halt": 1, "day": 1},
+            {"code": "HSRA", "name": "HOSUR", "sta": "06:26", "std": "06:27", "halt": 1, "day": 1},
+            {"code": "AEK", "name": "ANEKAL ROAD", "sta": "06:41", "std": "06:42", "halt": 1, "day": 1},
+            {"code": "HLE", "name": "HEELALIGE", "sta": "06:51", "std": "06:52", "halt": 1, "day": 1},
+            {"code": "CRLM", "name": "KARMELARAM", "sta": "07:01", "std": "07:02", "halt": 1, "day": 1},
+            {"code": "BLRR", "name": "BELANDUR ROAD", "sta": "07:06", "std": "07:07", "halt": 1, "day": 1},
+            {"code": "BYPL", "name": "BAIYAPPANAHALLI", "sta": "07:18", "std": "07:19", "halt": 1, "day": 1},
+            {"code": "BNCE", "name": "BENGALURU EAST", "sta": "07:24", "std": "07:25", "halt": 1, "day": 1},
+            {"code": "BNC", "name": "BANGALORE CANT", "sta": "07:34", "std": "07:35", "halt": 1, "day": 1},
+            {"code": "SBC", "name": "KSR BENGALURU", "sta": "08:30", "std": "Destination", "halt": 0, "day": 1},
         ],
     },
     "66596": {
@@ -236,15 +263,21 @@ CORRIDOR_SCHEDULES: Dict[str, Dict[str, Any]] = {
         "milestone_station": "KMLM",
         "stations": [
             {"code": "SA", "name": "SALEM JN", "sta": "Source", "std": "05:20", "halt": 0, "day": 1},
-            {"code": "DPJ", "name": "DHARMAPURI", "sta": "06:38", "std": "06:40", "halt": 2, "day": 1},
+            {"code": "DPJ", "name": "DHARMAPURI", "sta": "06:41", "std": "06:42", "halt": 1, "day": 1},
+            {"code": "PCV", "name": "PALAKKODU", "sta": "07:02", "std": "07:03", "halt": 1, "day": 1},
+            {"code": "MZU", "name": "MARANDAHALLI", "sta": "07:13", "std": "07:14", "halt": 1, "day": 1},
+            {"code": "RYC", "name": "RAYAKKOTTAI", "sta": "07:34", "std": "07:35", "halt": 1, "day": 1},
+            {"code": "PRNT", "name": "PERIYANAGATHUNAI", "sta": "07:49", "std": "07:50", "halt": 1, "day": 1},
             {"code": "KMLM", "name": "KELAMANGALAM", "sta": "08:04", "std": "08:05", "halt": 1, "day": 1},
-            {"code": "HSRA", "name": "HOSUR", "sta": "08:18", "std": "08:20", "halt": 2, "day": 1},
-            {"code": "CRLM", "name": "CARMELARAM", "sta": "08:52", "std": "08:53", "halt": 1, "day": 1},
-            {"code": "BLRR", "name": "BELANDUR ROAD", "sta": "08:59", "std": "09:00", "halt": 1, "day": 1},
-            {"code": "BYPL", "name": "BAIYAPPANAHALLI", "sta": "09:11", "std": "09:12", "halt": 1, "day": 1},
-            {"code": "BAND", "name": "BANASWADI", "sta": "09:21", "std": "09:22", "halt": 1, "day": 1},
-            {"code": "HEB", "name": "HEBBAL", "sta": "09:34", "std": "09:35", "halt": 1, "day": 1},
-            {"code": "YPR", "name": "YESVANTPUR JN", "sta": "10:10", "std": "Destination", "halt": 0, "day": 1},
+            {"code": "HSRA", "name": "HOSUR", "sta": "08:19", "std": "08:20", "halt": 1, "day": 1},
+            {"code": "AEK", "name": "ANEKAL ROAD", "sta": "08:39", "std": "08:40", "halt": 1, "day": 1},
+            {"code": "HLE", "name": "HEELALIGE", "sta": "08:50", "std": "08:51", "halt": 1, "day": 1},
+            {"code": "CRLM", "name": "CARMELARAM", "sta": "09:01", "std": "09:02", "halt": 1, "day": 1},
+            {"code": "BLRR", "name": "BELANDUR ROAD", "sta": "09:07", "std": "09:08", "halt": 1, "day": 1},
+            {"code": "BAND", "name": "BANASWADI", "sta": "09:49", "std": "09:50", "halt": 1, "day": 1},
+            {"code": "HEB", "name": "HEBBAL", "sta": "10:04", "std": "10:05", "halt": 1, "day": 1},
+            {"code": "LOGH", "name": "LOTTEGOLLAHALLI", "sta": "10:14", "std": "10:15", "halt": 1, "day": 1},
+            {"code": "YPR", "name": "YESVANTPUR JN", "sta": "11:15", "std": "Destination", "halt": 0, "day": 1},
         ],
     },
     "66585": {
@@ -263,7 +296,7 @@ CORRIDOR_SCHEDULES: Dict[str, Dict[str, Any]] = {
             {"code": "CRLM", "name": "CARMELARAM", "sta": "15:47", "std": "15:48", "halt": 1, "day": 1},
             {"code": "HLE", "name": "HEELALIGE", "sta": "15:58", "std": "15:59", "halt": 1, "day": 1},
             {"code": "AEK", "name": "ANEKAL ROAD", "sta": "16:08", "std": "16:09", "halt": 1, "day": 1},
-            {"code": "HSRA", "name": "HOSUR", "sta": "16:34", "std": "Destination", "halt": 0, "day": 1},
+            {"code": "HSRA", "name": "HOSUR", "sta": "16:45", "std": "Destination", "halt": 0, "day": 1},
         ],
     },
     "16211": {
@@ -282,7 +315,7 @@ CORRIDOR_SCHEDULES: Dict[str, Dict[str, Any]] = {
             {"code": "CRLM", "name": "CARMELARAM", "sta": "16:41", "std": "16:42", "halt": 1, "day": 1},
             {"code": "HLE", "name": "HEELALIGE", "sta": "16:52", "std": "16:53", "halt": 1, "day": 1},
             {"code": "AEK", "name": "ANEKAL ROAD", "sta": "17:02", "std": "17:03", "halt": 1, "day": 1},
-            {"code": "HSRA", "name": "HOSUR", "sta": "17:19", "std": "17:35", "halt": 2, "day": 1},
+            {"code": "HSRA", "name": "HOSUR", "sta": "17:19", "std": "17:21", "halt": 2, "day": 1},
         ],
     },
     "66583": {
@@ -307,14 +340,18 @@ CORRIDOR_SCHEDULES: Dict[str, Dict[str, Any]] = {
         "train_no": "16232",
         "train_name": "Mailaduturai Express",
         "direction": "EVENING",
-        "origin": "SBC",
-        "destination": "MV",
+        "origin": "MYS",
+        "destination": "CUPJ",
         "milestone_station": "BNC",
         "stations": [
-            {"code": "SBC", "name": "KSR BENGALURU", "sta": "Source", "std": "19:00", "halt": 0, "day": 1},
-            {"code": "BNC", "name": "BANGALORE CANT", "sta": "19:08", "std": "19:10", "halt": 2, "day": 1},
+            {"code": "MYS", "name": "MYSURU JN", "sta": "Source", "std": "16:15", "halt": 0, "day": 1},
+            {"code": "MYA", "name": "MANDYA", "sta": "16:52", "std": "16:53", "halt": 1, "day": 1},
+            {"code": "MAD", "name": "MADDUR", "sta": "17:09", "std": "17:10", "halt": 1, "day": 1},
+            {"code": "KGI", "name": "KENGERI", "sta": "18:01", "std": "18:02", "halt": 1, "day": 1},
+            {"code": "SBC", "name": "KSR BENGALURU", "sta": "18:50", "std": "19:00", "halt": 10, "day": 1},
+            {"code": "BNC", "name": "BANGALORE CANT", "sta": "19:11", "std": "19:12", "halt": 1, "day": 1},
             {"code": "CRLM", "name": "CARMELARAM", "sta": "19:34", "std": "19:35", "halt": 1, "day": 1},
-            {"code": "HSRA", "name": "HOSUR", "sta": "20:08", "std": "20:30", "halt": 2, "day": 1},
+            {"code": "HSRA", "name": "HOSUR", "sta": "20:08", "std": "20:10", "halt": 2, "day": 1},
         ],
     },
     "16527": {
@@ -326,23 +363,26 @@ CORRIDOR_SCHEDULES: Dict[str, Dict[str, Any]] = {
         "milestone_station": "BAND",
         "stations": [
             {"code": "YPR", "name": "YESVANTPUR JN", "sta": "Source", "std": "20:00", "halt": 0, "day": 1},
-            {"code": "BAND", "name": "BANASWADI", "sta": "20:20", "std": "20:21", "halt": 1, "day": 1},
-            {"code": "CRLM", "name": "CARMELARAM", "sta": "20:45", "std": "20:46", "halt": 1, "day": 1},
-            {"code": "HSRA", "name": "HOSUR", "sta": "21:35", "std": "21:37", "halt": 2, "day": 1},
+            {"code": "BAND", "name": "BANASWADI", "sta": "20:24", "std": "20:26", "halt": 2, "day": 1},
+            {"code": "CRLM", "name": "CARMELARAM", "sta": "20:44", "std": "20:45", "halt": 1, "day": 1},
+            {"code": "HSRA", "name": "HOSUR", "sta": "21:13", "std": "21:15", "halt": 2, "day": 1},
         ],
     },
     "16236": {
         "train_no": "16236",
         "train_name": "Tuticorin Express",
         "direction": "EVENING",
-        "origin": "SBC",
+        "origin": "MYS",
         "destination": "TN",
         "milestone_station": "BNC",
         "stations": [
-            {"code": "SBC", "name": "KSR BENGALURU", "sta": "Source", "std": "21:15", "halt": 0, "day": 1},
-            {"code": "BNC", "name": "BANGALORE CANT", "sta": "21:26", "std": "21:28", "halt": 2, "day": 1},
-            {"code": "CRLM", "name": "CARMELARAM", "sta": "21:50", "std": "21:51", "halt": 1, "day": 1},
-            {"code": "HSRA", "name": "HOSUR", "sta": "22:50", "std": "22:52", "halt": 2, "day": 1},
+            {"code": "MYS", "name": "MYSURU JN", "sta": "Source", "std": "18:20", "halt": 0, "day": 1},
+            {"code": "KGI", "name": "KENGERI", "sta": "20:08", "std": "20:09", "halt": 1, "day": 1},
+            {"code": "NYH", "name": "NAYANDAHALLI", "sta": "20:14", "std": "20:15", "halt": 1, "day": 1},
+            {"code": "SBC", "name": "KSR BENGALURU", "sta": "21:05", "std": "21:15", "halt": 10, "day": 1},
+            {"code": "BNC", "name": "BANGALORE CANT", "sta": "21:26", "std": "21:27", "halt": 1, "day": 1},
+            {"code": "CRLM", "name": "CARMELARAM", "sta": "21:49", "std": "21:50", "halt": 1, "day": 1},
+            {"code": "HSRA", "name": "HOSUR", "sta": "22:23", "std": "22:25", "halt": 2, "day": 1},
         ],
     },
 }
@@ -381,8 +421,12 @@ def decrypt_cris_payload(enc_str: str) -> str:
     return data.decode("utf-8")
 
 
+class CrisTrainUnavailableError(ValueError):
+    """Raised when CRIS NTES responded cleanly (network is healthy) but the train has no active run/stations."""
+
+
 def query_cris(payload_str: str, timeout: int = 5) -> dict:
-    """Directly query the Indian Railways CRIS NTES endpoint."""
+    """Directly query the Indian Railways CRIS NTES endpoint with transient retry."""
     h = hashlib.md5((payload_str + CRIS_SCKEY).encode()).hexdigest().upper()
     wire = f"{h}#{encrypt_cris_payload(payload_str)}"
     body = json.dumps({"jsonIn": wire}).encode("utf-8")
@@ -393,23 +437,35 @@ def query_cris(payload_str: str, timeout: int = 5) -> dict:
     except Exception:
         pass
 
-    req = urllib.request.Request(
-        CRIS_URL,
-        data=body,
-        headers={
-            "Content-Type": "application/json",
-            "charset": "utf-8",
-            "User-Agent": "Dalvik/2.1.0 (Linux; Android 11)",
-        },
-    )
-    with urllib.request.urlopen(req, context=ctx, timeout=timeout) as resp:
-        resp_data = resp.read().decode("utf-8")
-        resp_json = json.loads(resp_data)
-        enc_out = resp_json.get("jsonIn") or resp_json.get("response") or ""
-        if not enc_out:
-            raise ValueError(f"Empty encrypted payload from CRIS: {resp_json}")
-        decrypted = decrypt_cris_payload(enc_out)
-        return json.loads(decrypted)
+    last_exc: Optional[Exception] = None
+    for attempt in range(2):
+        req = urllib.request.Request(
+            CRIS_URL,
+            data=body,
+            headers={
+                "Content-Type": "application/json",
+                "charset": "utf-8",
+                "User-Agent": "Dalvik/2.1.0 (Linux; Android 11)",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, context=ctx, timeout=timeout) as resp:
+                resp_data = resp.read().decode("utf-8")
+                if not resp_data or not resp_data.strip():
+                    raise ValueError("Empty response body from CRIS NTES")
+                resp_json = json.loads(resp_data)
+                enc_out = resp_json.get("jsonIn") or resp_json.get("response") or ""
+                if not enc_out:
+                    raise ValueError(f"Empty encrypted payload from CRIS: {resp_json}")
+                decrypted = decrypt_cris_payload(enc_out)
+                return json.loads(decrypted)
+        except (urllib.error.URLError, ConnectionResetError, TimeoutError, json.JSONDecodeError, ValueError) as exc:
+            last_exc = exc
+            if attempt == 0:
+                time.sleep(0.35)
+                continue
+            raise
+    raise last_exc or RuntimeError("Unknown CRIS query failure")
 
 
 # =============================================================================
@@ -603,9 +659,13 @@ def fetch_cris_status(train_no: str, date_str: Optional[str] = None) -> dict:
     raw = query_cris(payload)
 
     raw_stns = raw.get("STNS", [])
+    if not raw_stns:
+        alert_msg = raw.get("AlertMsg") or raw.get("MSG") or raw.get("AlertMsgHindi") or "No active stations returned"
+        raise CrisTrainUnavailableError(f"CRIS healthy but returned 0 stations for {train_no} ({alert_msg})")
+
     stations = []
     last_known_delay = parse_delay_minutes(raw.get("LDEL", 0))
-    
+
     for s in raw_stns:
         entry = normalize_station_entry(s, last_known_delay)
         stations.append(entry)
@@ -630,8 +690,91 @@ def fetch_cris_status(train_no: str, date_str: Optional[str] = None) -> dict:
     }
 
 
+def fetch_railyatri_status(train_no: str) -> dict:
+    """Fetch live running status from RailYatri Next.js SSR __NEXT_DATA__ payload."""
+    url = f"https://www.railyatri.in/live-train-status/{train_no}"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=6) as resp:
+        html = resp.read().decode("utf-8", errors="ignore")
+
+    m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', html)
+    if not m:
+        raise ValueError(f"Could not locate __NEXT_DATA__ on RailYatri page for train {train_no}")
+
+    next_data = json.loads(m.group(1))
+    page_props = next_data.get("props", {}).get("pageProps", {})
+    lts = page_props.get("ltsData") or {}
+    if not lts.get("success"):
+        raise ValueError(f"RailYatri returned unsuccessful status for {train_no}: {lts.get('message') or 'unavailable'}")
+
+    prev_stns = lts.get("previous_stations") or []
+    up_stns = lts.get("upcoming_stations") or []
+    if not prev_stns and not up_stns:
+        raise ValueError(f"RailYatri returned empty station list for {train_no}")
+
+    overall_delay = parse_delay_minutes(lts.get("delay", 0))
+    stations: list[dict] = []
+    last_delay = overall_delay
+
+    for raw_list, passed in ((prev_stns, True), (up_stns, False)):
+        for st in raw_list:
+            code = str(st.get("station_code") or "").strip().upper()
+            if not code:
+                continue
+            sta = clean_time_str(st.get("sta") or "") or ""
+            std = clean_time_str(st.get("std") or "") or ""
+            eta = clean_time_str(st.get("eta") or "") or resolve_eta(sta, None, overall_delay)
+            etd = clean_time_str(st.get("etd") or "") or resolve_eta(std, None, overall_delay)
+            arr_del = parse_delay_minutes(st.get("arrival_delay", overall_delay))
+            if passed:
+                last_delay = arr_del
+            stations.append({
+                "code": code,
+                "name": str(st.get("station_name") or code).strip().rstrip("~"),
+                "sta": sta or "Source",
+                "std": std or "Destination",
+                "eta": eta,
+                "etd": etd,
+                "delay_arr": arr_del,
+                "delay_dep": arr_del,
+                "effective_delay": arr_del,
+                "has_arrived": passed,
+                "has_departed": passed,
+                "platform": str(st.get("platform_number") or "1"),
+            })
+
+    current_station = str(lts.get("current_station_code") or (stations[0]["code"] if stations else "")).strip().upper()
+    current_station_name = str(lts.get("current_station_name") or (stations[0]["name"] if stations else "")).strip().rstrip("~")
+    if current_station:
+        for s in stations:
+            if s["code"] == current_station:
+                s["has_arrived"] = True
+
+    ahead_txt = str(lts.get("ahead_distance_text") or lts.get("status_as_of") or "").strip()
+    current_status = f"{current_station_name} ({ahead_txt}) | Delay: {overall_delay}m" if ahead_txt else f"Near {current_station_name} | Delay: {overall_delay}m"
+
+    return {
+        "train_no": str(train_no),
+        "train_name": str(lts.get("train_name") or f"Train {train_no}").strip(),
+        "source": "RailYatri",
+        "current_station": current_station,
+        "current_station_name": current_station_name,
+        "current_status": current_status,
+        "delay_minutes": last_delay if prev_stns else overall_delay,
+        "last_updated": get_ist_now().strftime("%H:%M"),
+        "stations": stations,
+        "raw": lts,
+    }
+
+
 def fetch_confirmtkt_status(train_no: str) -> dict:
-    """Fetch live running status using ConfirmTkt fallback."""
+    """Fetch live running status using ConfirmTkt HTML state, falling back to RailYatri SSR."""
     url = f"https://www.confirmtkt.com/train-running-status/{train_no}"
     req = urllib.request.Request(
         url,
@@ -640,41 +783,49 @@ def fetch_confirmtkt_status(train_no: str) -> dict:
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         },
     )
-    with urllib.request.urlopen(req, timeout=5) as resp:
-        html = resp.read().decode("utf-8", errors="ignore")
-    
-    m = re.search(r"var\s+data\s*=\s*(\{.*?\});", html, re.DOTALL)
-    if not m:
-        raise ValueError(f"Could not parse JSON state from ConfirmTkt page for train {train_no}")
-    
-    data = json.loads(m.group(1))
-    raw_stns = data.get("Schedule", []) or data.get("Stations", [])
-    overall_delay = parse_delay_minutes(data.get("Delay", 0))
+    confirmtkt_err: Optional[Exception] = None
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            html = resp.read().decode("utf-8", errors="ignore")
 
-    stations = []
-    last_delay = overall_delay
-    for s in raw_stns:
-        entry = normalize_station_entry(s, last_delay)
-        stations.append(entry)
-        if entry["has_departed"] or entry["has_arrived"]:
-            last_delay = entry["effective_delay"]
+        m = re.search(r"var\s+data\s*=\s*(\{.*?\});", html, re.DOTALL)
+        if m:
+            data = json.loads(m.group(1))
+            raw_stns = data.get("Schedule", []) or data.get("Stations", [])
+            overall_delay = parse_delay_minutes(data.get("Delay", 0))
 
-    current_station = data.get("CurrentStationCode") or (stations[0]["code"] if stations else "")
-    current_station_name = data.get("CurrentStationName") or (stations[0]["name"] if stations else "")
-    current_status = data.get("CurrentPositionDetails") or f"Near {current_station_name} | Delay: {overall_delay}m"
+            stations = []
+            last_delay = overall_delay
+            for s in raw_stns:
+                entry = normalize_station_entry(s, last_delay)
+                stations.append(entry)
+                if entry["has_departed"] or entry["has_arrived"]:
+                    last_delay = entry["effective_delay"]
 
-    return {
-        "train_no": str(train_no),
-        "train_name": data.get("TrainName") or f"Train {train_no}",
-        "source": "ConfirmTkt",
-        "current_station": current_station,
-        "current_station_name": current_station_name,
-        "current_status": current_status,
-        "delay_minutes": overall_delay,
-        "last_updated": get_ist_now().strftime("%H:%M"),
-        "stations": stations,
-        "raw": data,
-    }
+            current_station = data.get("CurrentStationCode") or (stations[0]["code"] if stations else "")
+            current_station_name = data.get("CurrentStationName") or (stations[0]["name"] if stations else "")
+            current_status = data.get("CurrentPositionDetails") or f"Near {current_station_name} | Delay: {overall_delay}m"
+
+            return {
+                "train_no": str(train_no),
+                "train_name": data.get("TrainName") or f"Train {train_no}",
+                "source": "ConfirmTkt",
+                "current_station": current_station,
+                "current_station_name": current_station_name,
+                "current_status": current_status,
+                "delay_minutes": overall_delay,
+                "last_updated": get_ist_now().strftime("%H:%M"),
+                "stations": stations,
+                "raw": data,
+            }
+        confirmtkt_err = ValueError(f"Could not parse JSON state from ConfirmTkt page for train {train_no}")
+    except Exception as exc:
+        confirmtkt_err = exc
+
+    try:
+        return fetch_railyatri_status(train_no)
+    except Exception as exc_ry:
+        raise ValueError(f"ConfirmTkt ({confirmtkt_err}) & RailYatri ({exc_ry}) failed for train {train_no}")
 
 
 def fetch_static_fallback_status(train_no: str, empirical_delay: int = 0) -> dict:
@@ -784,11 +935,11 @@ class RailWatchdog:
                 self.alert_triggered = True
                 msg = (
                     f"⚠️ *RailRadar Watchdog Fail-Safe Triggered*\n"
-                    f"Both Indian Railways CRIS NTES and ConfirmTkt were unresponsive after {self.consecutive_failures} consecutive queries.\n\n"
+                    f"Indian Railways CRIS NTES and ConfirmTkt/RailYatri fallbacks were unresponsive after {self.consecutive_failures} consecutive queries.\n\n"
                     f"Falling back to *Empirical P50 Timetables*. Click below for 1-tap manual inspection:\n"
                     f"• [Direct CRIS NTES Portal](https://enquiry.indianrail.gov.in/crisns/)\n"
                     f"• [ConfirmTkt Live Status](https://www.confirmtkt.com/train-running-status/{train_no})\n"
-                    f"• [Where Is My Train Live](https://www.whereismytrain.in/)"
+                    f"• [RailYatri Live Status](https://www.railyatri.in/live-train-status/{train_no})"
                 )
                 alert_dict = {
                     "triggered": True,
@@ -822,8 +973,8 @@ def _get_train_corridor_sequence(train_no: str) -> List[str]:
         intermediate = list(MIN_TRANSIT_TO_HSRA_16212.keys())  # SA through HSRA
         post_hsra = [c for c in sched_codes if c not in intermediate]
         return intermediate + post_hsra
-    elif train_no == MORNING_TRAIN_EARLIER_MEMU:  # 06278
-        intermediate = list(MIN_TRANSIT_TO_HSRA_06278.keys())  # DPJ through HSRA
+    elif train_no in (MORNING_TRAIN_EARLIER_MEMU, "06278"):  # 66584 / legacy 06278
+        intermediate = list(MIN_TRANSIT_TO_HSRA_66584.keys())  # DPJ through HSRA
         post_hsra = [c for c in sched_codes if c not in intermediate]
         return intermediate + post_hsra
     return sched_codes
@@ -870,22 +1021,36 @@ def _enforce_station_monotonicity(train_no: str, status: dict) -> dict:
             max_idx,
         )
         highest_code = corridor_codes[max_idx]
+        highest_name = rec.get("station_name") or highest_code
         status["current_station"] = highest_code
-        status["current_station_name"] = highest_code
+        status["current_station_name"] = highest_name
         if "delay" in rec:
             status["delay_minutes"] = max(status.get("delay_minutes", 0), rec["delay"])
         status["status"] = "In Transit"
 
         for s in status.get("stations", []):
             s_code = s.get("code")
-            if s_code in corridor_codes and corridor_codes.index(s_code) < max_idx:
-                s["has_departed"] = True
-                s["has_arrived"] = True
+            if s_code in corridor_codes:
+                s_idx = corridor_codes.index(s_code)
+                if s_idx < max_idx:
+                    s["has_departed"] = True
+                    s["has_arrived"] = True
+                elif s_idx == max_idx:
+                    s["has_arrived"] = True
+                    if s.get("name") and highest_name == highest_code:
+                        status["current_station_name"] = s["name"]
+                    if "delay" in rec:
+                        s["effective_delay"] = max(s.get("effective_delay", 0), rec["delay"])
     else:
+        curr_name = status.get("current_station_name") or ""
+        if not curr_name:
+            curr_stn_obj = next((s for s in status.get("stations", []) if s.get("code") == curr_stn), None)
+            curr_name = (curr_stn_obj.get("name") if curr_stn_obj else "") or curr_stn
         _MAX_STATION_PROGRESS[train_no] = {
             "date": today_str,
             "idx": curr_idx,
             "station": curr_stn,
+            "station_name": curr_name,
             "delay": status.get("delay_minutes", 0),
         }
 
@@ -893,31 +1058,38 @@ def _enforce_station_monotonicity(train_no: str, status: dict) -> dict:
 
 
 def get_live_train_status(train_no: str, date_str: Optional[str] = None) -> dict:
-    """Multi-tier resolver: CRIS -> ConfirmTkt -> Static Schedule with Watchdog supervision."""
+    """Multi-tier resolver: CRIS -> ConfirmTkt/RailYatri -> Static Schedule with Watchdog supervision."""
     train_no_str = str(train_no).strip()
 
     if ALLOW_NETWORK:
         if watchdog.is_circuit_open():
             logger.info("RailWatchdog circuit breaker OPEN for %s — bypassing network, serving empirical schedule", train_no_str)
         else:
+            cris_healthy_unavailable = False
             # Tier 1: CRIS NTES Wire Protocol
             try:
                 status = fetch_cris_status(train_no_str, date_str)
                 if status.get("stations") and len(status["stations"]) > 0:
                     watchdog.record_success()
                     return _enforce_station_monotonicity(train_no_str, status)
+            except CrisTrainUnavailableError as exc_unavail:
+                cris_healthy_unavailable = True
+                logger.info("CRIS online but %s — trying Tier 2 live fallback...", exc_unavail)
             except Exception as exc_cris:
-                logger.warning("CRIS query failed for train %s: %s. Falling back to ConfirmTkt...", train_no_str, exc_cris)
+                logger.warning("CRIS query failed for train %s: %s. Falling back to ConfirmTkt/RailYatri...", train_no_str, exc_cris)
 
-            # Tier 2: ConfirmTkt Web Scrape
+            # Tier 2: ConfirmTkt / RailYatri Live Web Scrape
             try:
                 status = fetch_confirmtkt_status(train_no_str)
                 if status.get("stations") and len(status["stations"]) > 0:
                     watchdog.record_success()
                     return _enforce_station_monotonicity(train_no_str, status)
             except Exception as exc_ctkt:
-                logger.warning("ConfirmTkt scrape failed for train %s: %s. Falling back to Static...", train_no_str, exc_ctkt)
-                watchdog.record_failure(train_no_str, f"ConfirmTkt: {exc_ctkt}")
+                if cris_healthy_unavailable:
+                    logger.info("Train %s not active on CRIS/RailYatri (%s). Using Static Schedule.", train_no_str, exc_ctkt)
+                else:
+                    logger.warning("ConfirmTkt/RailYatri scrape failed for train %s: %s. Falling back to Static...", train_no_str, exc_ctkt)
+                    watchdog.record_failure(train_no_str, f"Tier2: {exc_ctkt}")
 
     # Tier 3: Static Empirical Fallback
     stats = get_train_delay_stats(train_no_str, STN_HOSUR)
@@ -932,8 +1104,14 @@ def get_live_train_status(train_no: str, date_str: Optional[str] = None) -> dict
 # 5. EMPIRICAL DELAY ANALYTICS & QUANTILES
 # =============================================================================
 
-DELAY_STATS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scratch", "delay_summary_stats.json")
-DELAY_HISTORY_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scratch", "delay_history_14d.json")
+_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+_DATA_STATS_FILE = os.path.join(_BASE_DIR, "data", "delay_summary_stats.json")
+_SCRATCH_STATS_FILE = os.path.join(_BASE_DIR, "scratch", "delay_summary_stats.json")
+DELAY_STATS_FILE = _DATA_STATS_FILE if os.path.exists(_DATA_STATS_FILE) else _SCRATCH_STATS_FILE
+
+_DATA_HISTORY_FILE = os.path.join(_BASE_DIR, "data", "delay_history_14d.json")
+_SCRATCH_HISTORY_FILE = os.path.join(_BASE_DIR, "scratch", "delay_history_14d.json")
+DELAY_HISTORY_FILE = _DATA_HISTORY_FILE if os.path.exists(_DATA_HISTORY_FILE) else _SCRATCH_HISTORY_FILE
 
 _cached_stats: Optional[Dict[str, Any]] = None
 
@@ -1232,21 +1410,21 @@ def scan_morning_commute_options(
         memu_status=statuses.get(MORNING_TRAIN_MEMU),
     )
     
-    # 2. Inspect Train 06278 (Dharmapuri - KSR Bengaluru MEMU)
+    # 2. Inspect Train 66584 (Dharmapuri - KSR Bengaluru MEMU)
     memu2_status = statuses.get(MORNING_TRAIN_EARLIER_MEMU) or fetch_static_fallback_status(MORNING_TRAIN_EARLIER_MEMU)
     memu2_hsra = next((s for s in memu2_status.get("stations", []) if s["code"] == STN_HOSUR), None)
     memu2_blrr = next((s for s in memu2_status.get("stations", []) if s["code"] == STN_BELLANDUR), None)
     memu2_crlm = next((s for s in memu2_status.get("stations", []) if s["code"] == STN_CARMELARAM), None)
 
-    memu2_sch_dep = memu2_hsra.get("std", "07:07") if memu2_hsra else "07:07"
+    memu2_sch_dep = memu2_hsra.get("std", "06:27") if memu2_hsra else "06:27"
     memu2_delay = memu2_status.get("delay_minutes", 0)
     memu2_etd_val = memu2_hsra.get("etd") if memu2_hsra else None
     memu2_projected_dep = memu2_etd_val if (memu2_etd_val and str(memu2_etd_val).strip() not in ("Destination", "")) else add_minutes_to_time(memu2_sch_dep, memu2_delay)
 
-    # Physical transit check for 06278 if still en route to Hosur
+    # Physical transit check for 66584 if still en route to Hosur
     is_morning_window = ("05:00" <= reference_time < "10:30") if reference_time else True
     memu2_curr_stn = memu2_status.get("current_station", "").upper()
-    memu2_transit = MIN_TRANSIT_TO_HSRA_06278.get(memu2_curr_stn)
+    memu2_transit = MIN_TRANSIT_TO_HSRA_66584.get(memu2_curr_stn)
     memu2_has_arrived = (memu2_curr_stn == STN_HOSUR) or bool(memu2_hsra and memu2_hsra.get("has_arrived"))
     if is_morning_window and not memu2_has_arrived and memu2_transit is not None and reference_time:
         loc_dep = add_minutes_to_time(reference_time, memu2_transit + 2)
@@ -1256,8 +1434,8 @@ def scan_morning_commute_options(
     memu2_effective_delay = max(0, minutes_difference(memu2_sch_dep, memu2_projected_dep))
     memu2_step_out = add_minutes_to_time(memu2_projected_dep, -LEAD_TIME_HOME_HOSUR)
 
-    # BLRR arrival for 06278
-    memu2_sta = memu2_blrr.get("sta", "07:51") if memu2_blrr else "07:51"
+    # BLRR arrival for 66584
+    memu2_sta = memu2_blrr.get("sta", "07:06") if memu2_blrr else "07:06"
     if memu2_effective_delay > 0:
         memu2_dest_eta = add_minutes_to_time(memu2_sta, memu2_effective_delay)
     else:
@@ -1385,7 +1563,7 @@ def scan_morning_commute_options(
             "dest_station": STN_BELLANDUR,
             "dest_eta": exp_dest_eta,
             "desk_eta": exp_desk_eta,
-            "delay_mins": exp_delay,
+            "delay_mins": exp_effective_delay,
             "effective_delay_mins": exp_effective_delay,
             "current_location": f"{exp_status.get('current_station_name', '')} ({exp_status.get('current_station', '')})",
             "is_delayed": exp_effective_delay > 0,
@@ -1484,7 +1662,8 @@ def scan_morning_commute_options(
                 f"(departs Hosur at ~{format_ampm(recommended['projected_departure'])}{delay_note}, BLRR ~{format_ampm(recommended['dest_eta'])}, Desk ~{format_ampm(recommended['desk_eta'])})."
             )
         else:
-            delay_note = f" (delay: +{recommended['delay_mins']}m)" if recommended.get("is_delayed") else " (on schedule)"
+            rec_delay = recommended.get("effective_delay_mins") if recommended.get("effective_delay_mins") is not None else recommended.get("delay_mins", 0)
+            delay_note = f" (delay: +{rec_delay}m)" if recommended.get("is_delayed") else " (on schedule)"
             rec_reason = (
                 f"Train {recommended['train_no']} ({recommended['train_name']}) departs Hosur latest at ~{format_ampm(recommended['projected_departure'])}{delay_note}, "
                 f"maximizing your sleep and home time! Reaches BLRR at ~{format_ampm(recommended['dest_eta'])} and ETV desk by ~{format_ampm(recommended['desk_eta'])} "
@@ -1595,6 +1774,7 @@ def scan_evening_commute_options(
             "status": opt_status,
             "current_location": f"{status.get('current_station_name', '')} ({status.get('current_station', '')})",
             "status_text": status.get("current_status", ""),
+            "live_status": status,
         })
 
     return results
@@ -1639,7 +1819,7 @@ def check_morning_milestone_trigger(train_no: str, status_dict: dict, reference_
     if hsra_stn and hsra_stn.get("has_departed"):
         return None
 
-    if t_no in (MORNING_TRAIN_EXP, MORNING_TRAIN_EARLIER_MEMU):  # 16212, 06278
+    if t_no in (MORNING_TRAIN_EXP, MORNING_TRAIN_EARLIER_MEMU, "06278"):  # 16212, 66584 / legacy 06278
         # Milestone station: KELAMANGALAM (KMLM)
         kmlm_stn = next((s for s in stations if s.get("code") == "KMLM"), None)
         kmlm_reached = False

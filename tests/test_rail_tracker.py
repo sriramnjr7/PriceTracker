@@ -198,8 +198,8 @@ def test_morning_scanner_recommends_earlier_delayed_train():
         }
 
         mock_exp.side_effect = lambda t, d=None: {
-            "06278": {
-                "train_no": "06278",
+            "66584": {
+                "train_no": "66584",
                 "train_name": "Dharmapuri - KSR Bengaluru MEMU",
                 "current_station": "BLRR",
                 "current_station_name": "BELANDUR ROAD",
@@ -743,19 +743,19 @@ def test_step_out_trigger_alert_fires_at_window():
 # 11. ENHANCED EDGE CASE & USER REQUIREMENT VERIFICATION
 # =============================================================================
 
-def test_morning_scanner_recommends_delayed_other_memu_06278():
+def test_morning_scanner_recommends_delayed_other_memu_66584():
     """
     Verify that when comparing morning MEMUs (e.g. Express has departed or is unavailable),
     the scanner recommends whichever MEMU departs latest.
 
-    Case 1: When Train 06278 is delayed and departs Hosur at 08:35 AM while 66596 is on time at 08:25 AM,
-    06278 is the latest viable train, so the scanner recommends 06278.
+    Case 1: When Train 66584 is delayed and departs Hosur at 08:35 AM while 66596 is on time at 08:25 AM,
+    66584 is the latest viable train, so the scanner recommends 66584.
 
-    Case 2: When Train 66596 is delayed to 08:45 AM while 06278 departs earlier at 08:15 AM,
+    Case 2: When Train 66596 is delayed to 08:45 AM while 66584 departs earlier at 08:15 AM,
     66596 is the latest viable train, so the scanner recommends 66596.
     """
     with patch("rail_tracker.inspect_rake_turnaround") as mock_rake, patch("rail_tracker.get_live_train_status") as mock_status:
-        # Case 1: 66596 on-time at 08:25 AM; 06278 delayed to 08:35 AM; 16212 departed
+        # Case 1: 66596 on-time at 08:25 AM; 66584 delayed to 08:35 AM; 16212 departed
         mock_rake.return_value = {
             "morning_train": "66596",
             "incoming_rake_train": "66595",
@@ -772,8 +772,8 @@ def test_morning_scanner_recommends_delayed_other_memu_06278():
         }
 
         mock_status.side_effect = lambda t, d=None: {
-            "06278": {
-                "train_no": "06278",
+            "66584": {
+                "train_no": "66584",
                 "train_name": "Dharmapuri - KSR Bengaluru MEMU",
                 "current_station": "KMLM",
                 "current_station_name": "KELAMANGALAM",
@@ -797,17 +797,17 @@ def test_morning_scanner_recommends_delayed_other_memu_06278():
 
         scan = rail_tracker.scan_morning_commute_options(reference_time="08:00")
         assert len(scan["options"]) == 3
-        opt_06278 = next((o for o in scan["options"] if o["train_no"] == "06278"), None)
-        assert opt_06278 is not None
-        assert opt_06278["type"] == "MEMU"
-        assert opt_06278["is_delayed"] is True
-        assert opt_06278["status"] in ("VIABLE", "BOARDING")
-        assert opt_06278["projected_departure"] == "08:35"
-        assert opt_06278["step_out_time"] == "08:25"
+        opt_66584 = next((o for o in scan["options"] if o["train_no"] == "66584"), None)
+        assert opt_66584 is not None
+        assert opt_66584["type"] == "MEMU"
+        assert opt_66584["is_delayed"] is True
+        assert opt_66584["status"] in ("VIABLE", "BOARDING")
+        assert opt_66584["projected_departure"] == "08:35"
+        assert opt_66584["step_out_time"] == "08:25"
 
-        # 06278 departs at 08:35 (later than 66596's 08:25), so 06278 is recommended!
+        # 66584 departs at 08:35 (later than 66596's 08:25), so 66584 is recommended!
         rec = scan["recommended_train"]
-        assert rec["train_no"] == "06278"
+        assert rec["train_no"] == "66584"
         assert "08:35" in scan["recommendation_reason"]
 
         # Case 2: 66596 delayed to 08:45 AM; 06278 at 08:15 AM; 16212 departed
@@ -816,8 +816,8 @@ def test_morning_scanner_recommends_delayed_other_memu_06278():
         mock_rake.return_value["is_delayed"] = True
 
         mock_status.side_effect = lambda t, d=None: {
-            "06278": {
-                "train_no": "06278",
+            "66584": {
+                "train_no": "66584",
                 "train_name": "Dharmapuri - KSR Bengaluru MEMU",
                 "current_station": "KMLM",
                 "current_station_name": "KELAMANGALAM",
@@ -871,8 +871,8 @@ def test_morning_scanner_recommends_salem_express_16212_for_12pm_shift():
         }
 
         mock_status.side_effect = lambda t, d=None: {
-            "06278": {
-                "train_no": "06278",
+            "66584": {
+                "train_no": "66584",
                 "train_name": "Dharmapuri - KSR Bengaluru MEMU",
                 "current_station": "HSRA",
                 "current_station_name": "HOSUR",
@@ -931,8 +931,8 @@ def test_morning_scanner_filters_salem_express_if_delayed_past_cutoff():
         }
 
         mock_status.side_effect = lambda t, d=None: {
-            "06278": {
-                "train_no": "06278",
+            "66584": {
+                "train_no": "66584",
                 "current_station": "SBC",
                 "stations": [{"code": "HSRA", "std": "07:07", "etd": "07:07", "has_departed": True}],
             },
@@ -1014,8 +1014,8 @@ def test_rake_cancelled_triggers_alternative_recommendation():
                 "delay_minutes": 0,
                 "stations": [{"code": "HSRA", "sta": "Source", "std": "08:25"}],
             },
-            "06278": {
-                "train_no": "06278",
+            "66584": {
+                "train_no": "66584",
                 "train_name": "Dharmapuri - KSR Bengaluru MEMU",
                 "current_station": "KMLM",
                 "current_station_name": "KELAMANGALAM",
@@ -1041,8 +1041,8 @@ def test_rake_cancelled_triggers_alternative_recommendation():
 
         scan = rail_tracker.scan_morning_commute_options(reference_time="08:00")
         rec = scan["recommended_train"]
-        # Train 66596 is cancelled, so recommended train must be 06278 or 16212!
-        assert rec["train_no"] in ("06278", "16212")
+        # Train 66596 is cancelled, so recommended train must be 66584 or 16212!
+        assert rec["train_no"] in ("66584", "16212")
         assert "cancelled" in scan["recommendation_reason"].lower()
 
 
@@ -1544,8 +1544,8 @@ def test_extreme_delay_past_cutoff_triggers_bike_or_wfh_warning():
             "memu_status": {"stations": [{"code": "BLRR", "sta": "09:03", "eta": "11:53"}]},
         }
         mock_status.side_effect = lambda t, d=None: {
-            "06278": {
-                "train_no": "06278",
+            "66584": {
+                "train_no": "66584",
                 "train_name": "Dharmapuri MEMU",
                 "current_station": "DPJ",
                 "delay_minutes": 250,
@@ -1650,8 +1650,8 @@ def test_scan_morning_commute_effective_delay_flag():
             "memu_status": {"stations": [{"code": "BLRR", "sta": "09:03", "eta": "09:03"}]},
         }
         mock_status.side_effect = lambda t, d=None: {
-            "06278": {
-                "train_no": "06278",
+            "66584": {
+                "train_no": "66584",
                 "train_name": "Dharmapuri MEMU",
                 "current_station": "HSRA",
                 "delay_minutes": 0,
@@ -1751,8 +1751,8 @@ def test_patch1_scan_morning_commute_two_stage_tiering():
             "memu_status": {"stations": [{"code": "BLRR", "sta": "09:03", "eta": "09:03"}]},
         }
         mock_status.side_effect = lambda t, d=None: {
-            "06278": {
-                "train_no": "06278",
+            "66584": {
+                "train_no": "66584",
                 "train_name": "Dharmapuri MEMU",
                 "current_station": "HSRA",
                 "delay_minutes": 0,
@@ -1797,8 +1797,8 @@ def test_patch1_scan_morning_commute_two_stage_tiering():
             "memu_status": {"stations": [{"code": "BLRR", "sta": "09:03", "eta": "11:08"}]},
         }
         mock_status.side_effect = lambda t, d=None: {
-            "06278": {
-                "train_no": "06278",
+            "66584": {
+                "train_no": "66584",
                 "train_name": "Dharmapuri MEMU",
                 "current_station": "HSRA",
                 "delay_minutes": 200,
@@ -1846,8 +1846,8 @@ def test_patch1_scan_morning_commute_two_stage_tiering():
             "memu_status": {"stations": [{"code": "BLRR", "sta": "09:03", "eta": "11:53"}]},
         }
         mock_status.side_effect = lambda t, d=None: {
-            "06278": {
-                "train_no": "06278",
+            "66584": {
+                "train_no": "66584",
                 "train_name": "Dharmapuri MEMU",
                 "current_station": "DPJ",
                 "delay_minutes": 250,
@@ -1896,8 +1896,8 @@ def test_patch2_train_16212_no_time_machine_destination_eta():
             "memu_status": {"stations": [{"code": "BLRR", "sta": "09:03", "eta": "09:03"}]},
         }
         mock_status.side_effect = lambda t, d=None: {
-            "06278": {
-                "train_no": "06278",
+            "66584": {
+                "train_no": "66584",
                 "train_name": "Dharmapuri MEMU",
                 "current_station": "HSRA",
                 "delay_minutes": 0,
@@ -1952,8 +1952,8 @@ def test_patch4_safe_etd_resolution_none_and_whitespace():
             "memu_status": {"stations": [{"code": "BLRR", "sta": "09:03", "eta": "09:13"}]},
         }
         mock_status.side_effect = lambda t, d=None: {
-            "06278": {
-                "train_no": "06278",
+            "66584": {
+                "train_no": "66584",
                 "train_name": "Dharmapuri MEMU",
                 "current_station": "HSRA",
                 "delay_minutes": 15,
@@ -1977,7 +1977,7 @@ def test_patch4_safe_etd_resolution_none_and_whitespace():
         }[t]
 
         scan = rail_tracker.scan_morning_commute_options(reference_time="07:00")
-        memu2 = next(o for o in scan["options"] if o["train_no"] == "06278")
+        memu2 = next(o for o in scan["options"] if o["train_no"] == "66584")
         exp = next(o for o in scan["options"] if o["train_no"] == "16212")
 
         # 07:07 + 15m = 07:22
@@ -2005,8 +2005,8 @@ def test_patch5_train_66596_has_departed_flag():
             "memu_status": {"stations": [{"code": "BLRR", "sta": "09:03", "eta": "09:03"}]},
         }
         mock_status.side_effect = lambda t, d=None: {
-            "06278": {
-                "train_no": "06278",
+            "66584": {
+                "train_no": "66584",
                 "train_name": "Dharmapuri MEMU",
                 "current_station": "BLRR",
                 "delay_minutes": 0,
@@ -2176,8 +2176,8 @@ def test_tier_tie_breaking_picks_earlier_desk_arrival():
             "memu_status": {"stations": [{"code": "BLRR", "sta": "09:10", "eta": "09:10"}]},  # desk eta 09:40
         }
         mock_status.side_effect = lambda t, d=None: {
-            "06278": {
-                "train_no": "06278",
+            "66584": {
+                "train_no": "66584",
                 "train_name": "Dharmapuri MEMU",
                 "current_station": "HSRA",
                 "delay_minutes": 0,
@@ -2280,7 +2280,7 @@ def test_api_rail_action_stay():
 
 
 def test_transit_window_guard_midday_and_overnight():
-    """Verify inspect_rake_turnaround and 06278 do not calculate afternoon physical transit at 14:00."""
+    """Verify inspect_rake_turnaround and 66584 do not calculate afternoon physical transit at 14:00."""
     with patch("rail_tracker.get_live_train_status") as mock_status:
         mock_status.side_effect = lambda t, d=None: {
             "66595": {
@@ -2295,9 +2295,9 @@ def test_transit_window_guard_midday_and_overnight():
                 "delay_minutes": 0,
                 "stations": [{"code": "HSRA", "sta": "08:20", "std": "08:25", "has_arrived": False, "has_departed": False}],
             },
-            "06278": {
-                "train_no": "06278",
-                "current_station": "DPJ",  # Transit 80 mins
+            "66584": {
+                "train_no": "66584",
+                "current_station": "DPJ",  # Transit 86 mins
                 "delay_minutes": 0,
                 "stations": [{"code": "HSRA", "sta": "07:05", "std": "07:07", "has_arrived": False, "has_departed": False}],
             },
@@ -2314,10 +2314,10 @@ def test_transit_window_guard_midday_and_overnight():
         rake = rail_tracker.inspect_rake_turnaround("66596", "66595", reference_time="14:00")
         assert rake["projected_hsra_departure"] == "08:25"
 
-        # 06278 should NOT project 14:00 + 82m = 15:22 departure.
+        # 66584 should NOT project 14:00 + 88m = 15:28 departure.
         scan = rail_tracker.scan_morning_commute_options(reference_time="14:00")
-        opt_06278 = next(o for o in scan["options"] if o["train_no"] == "06278")
-        assert opt_06278["projected_departure"] == "07:07"
+        opt_66584 = next(o for o in scan["options"] if o["train_no"] == "66584")
+        assert opt_66584["projected_departure"] == "07:07"
 
 
 def test_daemon_cmd_eta_safe_station_access():
@@ -3299,6 +3299,294 @@ def test_evening_delay_shift_sanitizes_stepped_out_and_past_times(tmp_path):
     assert "Platform Delay Update" in sent
     assert "Revised BLRR Arrival" in sent
     assert "16:46" in sent
+
+
+# =============================================================================
+# 16. POST-WEEK LOG AUDIT REGRESSION TESTS (66584, RAILYATRI, RACES, POLLING)
+# =============================================================================
+
+
+def test_query_cris_transient_retry():
+    """Verify query_cris retries once on empty body / ConnectionResetError and succeeds."""
+    enc_payload = rail_tracker.encrypt_cris_payload(json.dumps({"TNM": "TEST", "STNS": [{"SC": "HSRA"}]}))
+    empty_resp = MagicMock()
+    empty_resp.read.return_value = b""
+    empty_resp.__enter__.return_value = empty_resp
+
+    ok_resp = MagicMock()
+    ok_resp.read.return_value = json.dumps({"jsonIn": enc_payload}).encode("utf-8")
+    ok_resp.__enter__.return_value = ok_resp
+
+    with patch("urllib.request.urlopen", side_effect=[empty_resp, ok_resp]) as mock_open, \
+         patch("time.sleep"):
+        out = rail_tracker.query_cris("service=TrainRunningMob&trainNo=66584")
+        assert out["TNM"] == "TEST"
+        assert mock_open.call_count == 2
+
+
+def test_cris_healthy_unavailable_does_not_trip_watchdog():
+    """Valid CRIS JSON with 0 stations means CRIS is healthy; must not trip global Watchdog breaker."""
+    rail_tracker.watchdog.reset()
+    with patch.object(rail_tracker, "ALLOW_NETWORK", True), \
+         patch("rail_tracker.fetch_cris_status", side_effect=rail_tracker.CrisTrainUnavailableError("0 stations")), \
+         patch("rail_tracker.fetch_confirmtkt_status", side_effect=ValueError("unavailable")):
+        st1 = rail_tracker.get_live_train_status("66584")
+        st2 = rail_tracker.get_live_train_status("66584")
+        assert st1["source"] == "STATIC_FALLBACK"
+        assert st2["source"] == "STATIC_FALLBACK"
+        assert rail_tracker.watchdog.consecutive_failures == 0
+        assert rail_tracker.watchdog.is_circuit_open() is False
+
+
+def test_fetch_confirmtkt_falls_back_to_railyatri_next_data():
+    """When ConfirmTkt Astro page has no inline var data, Tier 2 parses RailYatri __NEXT_DATA__."""
+    astro_html = "<html><body><astro-island component-url='/x.js'></astro-island></body></html>"
+    next_payload = {
+        "props": {
+            "pageProps": {
+                "ltsData": {
+                    "success": True,
+                    "train_number": "16212",
+                    "train_name": "Salem - Yesvantpur Express",
+                    "delay": 12,
+                    "current_station_code": "KMLM",
+                    "current_station_name": "KELAMANGALAM~",
+                    "ahead_distance_text": "At station",
+                    "previous_stations": [
+                        {"station_code": "DPJ", "station_name": "DHARMAPURI", "sta": "06:41", "std": "06:42", "eta": "06:51", "etd": "06:52", "arrival_delay": 10, "platform_number": 1},
+                        {"station_code": "KMLM", "station_name": "KELAMANGALAM", "sta": "08:04", "std": "08:05", "eta": "08:16", "etd": "08:17", "arrival_delay": 12, "platform_number": 1},
+                    ],
+                    "upcoming_stations": [
+                        {"station_code": "HSRA", "station_name": "HOSUR", "sta": "08:19", "std": "08:20", "eta": "08:31", "etd": "08:32", "arrival_delay": 12, "platform_number": 1},
+                    ],
+                }
+            }
+        }
+    }
+    ry_html = f'<html><head><script id="__NEXT_DATA__" type="application/json">{json.dumps(next_payload)}</script></head></html>'
+
+    ct_resp = MagicMock()
+    ct_resp.read.return_value = astro_html.encode("utf-8")
+    ct_resp.__enter__.return_value = ct_resp
+
+    ry_resp = MagicMock()
+    ry_resp.read.return_value = ry_html.encode("utf-8")
+    ry_resp.__enter__.return_value = ry_resp
+
+    with patch("urllib.request.urlopen", side_effect=[ct_resp, ry_resp]):
+        status = rail_tracker.fetch_confirmtkt_status("16212")
+        assert status["source"] == "RailYatri"
+        assert status["current_station"] == "KMLM"
+        assert status["current_station_name"] == "KELAMANGALAM"
+        assert status["delay_minutes"] == 12
+        assert len(status["stations"]) == 3
+        kmlm = next(s for s in status["stations"] if s["code"] == "KMLM")
+        assert kmlm["has_arrived"] is True
+
+
+def test_enforce_station_monotonicity_retains_name_and_arrival():
+    """Backward jump rejection preserves station name and arrival flag on high-water station."""
+    rail_tracker._MAX_STATION_PROGRESS.pop("66584", None)
+    st_kmlm = {
+        "train_no": "66584",
+        "current_station": "KMLM",
+        "current_station_name": "KELAMANGALAM",
+        "delay_minutes": 18,
+        "stations": [
+            {"code": "DPJ", "name": "DHARMAPURI", "has_arrived": True, "has_departed": True},
+            {"code": "KMLM", "name": "KELAMANGALAM", "has_arrived": True, "has_departed": False},
+            {"code": "HSRA", "name": "HOSUR", "has_arrived": False, "has_departed": False},
+        ],
+    }
+    rail_tracker._enforce_station_monotonicity("66584", st_kmlm)
+
+    st_glitch = {
+        "train_no": "66584",
+        "current_station": "RYC",
+        "current_station_name": "RAYAKKOTTAI",
+        "delay_minutes": 10,
+        "stations": [
+            {"code": "DPJ", "name": "DHARMAPURI", "has_arrived": True, "has_departed": True},
+            {"code": "KMLM", "name": "KELAMANGALAM", "has_arrived": False, "has_departed": False},
+            {"code": "HSRA", "name": "HOSUR", "has_arrived": False, "has_departed": False},
+        ],
+    }
+    fixed = rail_tracker._enforce_station_monotonicity("66584", st_glitch)
+    assert fixed["current_station"] == "KMLM"
+    assert fixed["current_station_name"] == "KELAMANGALAM"
+    assert fixed["delay_minutes"] == 18
+    assert next(s for s in fixed["stations"] if s["code"] == "KMLM")["has_arrived"] is True
+
+
+def test_morning_prompt_no_overwrite_race_and_retry_on_reset(tmp_path):
+    """Verify ConnectionResetError keeps morning_prompt_sent=False and stale Supabase doesn't clobber auto pick."""
+    state_file = str(tmp_path / "race_state.json")
+    store = rail_daemon.CommuteStateStore(file_path=state_file)
+    store.state_data["date"] = "2026-11-23"
+    store.state_data["alerts_enabled"] = True
+
+    daemon = rail_daemon.RailDaemon(bot_token="tok", chat_id="1234", store=store)
+    daemon.store._sync_to_supabase = MagicMock()
+
+    weekday_morning = datetime(2026, 11, 23, 6, 45, 0, tzinfo=rail_daemon.IST_TZ)
+    scan_mock = {
+        "options": [
+            {"train_no": "16212", "train_name": "Salem Express", "scheduled_departure": "08:20", "projected_departure": "08:50", "dest_eta": "09:38", "delay_mins": 30, "is_delayed": True}
+        ],
+        "recommended_train": {"train_no": "16212", "train_name": "Salem Express"},
+        "rake_turnaround": {"rake_current_station_name": "YESVANTPUR", "rake_delay_mins": 0},
+        "recommendation_reason": "Latest arrival before 11:30 AM",
+    }
+
+    # 1. Transport ConnectionResetError -> must NOT set morning_prompt_sent=True
+    with patch.object(rail_daemon.TelegramClient, "send_message", rail_daemon.TelegramClient._real_send_message), \
+         patch("rail_daemon.get_ist_now", return_value=weekday_morning), \
+         patch("rail_tracker.scan_morning_commute_options", return_value=scan_mock), \
+         patch("urllib.request.urlopen", side_effect=ConnectionResetError(104, "Connection reset by peer")):
+        daemon.handle_morning_prompt("06:45", now=weekday_morning)
+        assert daemon.store.state_data["morning_prompt_sent"] is False
+        assert daemon.store.state_data["morning_train"] == "16212"
+        assert daemon.bot.last_send_ambiguous is False
+
+    # 2. Simulate stale Supabase row returning old morning_train=66596 with older last_updated
+    daemon.store.state_data["last_updated"] = "2026-11-23T06:45:10+05:30"
+    stale_sb = [{"date": "2026-11-23", "morning_train": "66596", "notes": "Morning window opened", "last_updated": "2026-11-23T06:44:00+05:30"}]
+    stale_resp = MagicMock()
+    stale_resp.read.return_value = json.dumps(stale_sb).encode("utf-8")
+    stale_resp.__enter__.return_value = stale_resp
+    with patch.object(rail_daemon, "SUPABASE_URL", "https://sb.test"), \
+         patch.object(rail_daemon, "SUPABASE_KEY", "key"), \
+         patch("urllib.request.urlopen", return_value=stale_resp):
+        daemon.store.sync_from_supabase()
+        assert daemon.store.state_data["morning_train"] == "16212"
+        assert daemon.store.state_data.get("user_manually_selected_train") is not True
+
+    # 3. Genuine newer manual dashboard pick SHOULD update and lock user_manually_selected_train
+    fresh_manual = [{"date": "2026-11-23", "morning_train": "66596", "notes": "Tracking morning train 66596", "last_updated": "2026-11-23T06:46:00+05:30"}]
+    fresh_resp = MagicMock()
+    fresh_resp.read.return_value = json.dumps(fresh_manual).encode("utf-8")
+    fresh_resp.__enter__.return_value = fresh_resp
+    with patch.object(rail_daemon, "SUPABASE_URL", "https://sb.test"), \
+         patch.object(rail_daemon, "SUPABASE_KEY", "key"), \
+         patch("urllib.request.urlopen", return_value=fresh_resp):
+        daemon.store.sync_from_supabase()
+        assert daemon.store.state_data["morning_train"] == "66596"
+        assert daemon.store.state_data.get("user_manually_selected_train") is True
+
+
+def test_evening_prompt_retries_on_connection_reset(tmp_path):
+    """Verify ConnectionResetError during handle_evening_prompt leaves evening_prompt_sent=False so next tick retries."""
+    state_file = str(tmp_path / "ev_prompt.json")
+    store = rail_daemon.CommuteStateStore(file_path=state_file)
+    store.state_data["date"] = "2026-11-27"
+    store.state_data["alerts_enabled"] = True
+
+    daemon = rail_daemon.RailDaemon(bot_token="tok", chat_id="1234", store=store)
+    daemon.store._sync_to_supabase = MagicMock()
+
+    weekday_ev = datetime(2026, 11, 27, 14, 0, 10, tzinfo=rail_daemon.IST_TZ)
+    opts = [{"train_no": "66585", "boarding_station": "BLRR", "scheduled_departure": "15:43", "leave_desk_time": "15:23"}]
+
+    with patch.object(rail_daemon.TelegramClient, "send_message", rail_daemon.TelegramClient._real_send_message), \
+         patch("rail_daemon.get_ist_now", return_value=weekday_ev), \
+         patch("rail_tracker.scan_evening_commute_options", return_value=opts), \
+         patch("urllib.request.urlopen", side_effect=ConnectionResetError(104, "Connection reset by peer")):
+        daemon.handle_evening_prompt("14:00", now=weekday_ev)
+        assert daemon.store.state_data["evening_prompt_sent"] is False
+
+    # Clear retry cooldown and verify delivery marks sent
+    daemon._last_evening_prompt_attempt = 0.0
+    ok_resp = MagicMock()
+    ok_resp.read.return_value = json.dumps({"ok": True, "result": {"message_id": 501}}).encode("utf-8")
+    ok_resp.__enter__.return_value = ok_resp
+    with patch.object(rail_daemon.TelegramClient, "send_message", rail_daemon.TelegramClient._real_send_message), \
+         patch("rail_daemon.get_ist_now", return_value=weekday_ev), \
+         patch("rail_tracker.scan_evening_commute_options", return_value=opts), \
+         patch("urllib.request.urlopen", return_value=ok_resp):
+        daemon.handle_evening_prompt("14:01", now=weekday_ev)
+        assert daemon.store.state_data["evening_prompt_sent"] is True
+
+
+def test_determine_poll_interval_no_morning_15m_blind_gaps_and_evening_critical():
+    """Ensure late-running morning trains stay <= 60s and early evening trains hit 30s critical polling."""
+    daemon = rail_daemon.RailDaemon()
+    daemon.store.state_data["state"] = rail_daemon.STATE_MORNING_TRACKING
+    daemon.store.state_data["morning_step_out_time"] = "08:53"
+    daemon.store.state_data["morning_projected_dep"] = "09:03"
+
+    # Delayed 16212 (>60m before step-out): must poll every 60s, NEVER 900s!
+    assert daemon.determine_poll_interval("07:30") == rail_daemon.POLL_TIER_APPROACH
+
+    # Late running after projected departure (-11m): must stay at 30s CRITICAL
+    daemon.store.state_data["morning_step_out_time"] = "08:15"
+    daemon.store.state_data["morning_projected_dep"] = "08:25"
+    assert daemon.determine_poll_interval("08:39") == rail_daemon.POLL_TIER_CRITICAL
+
+    # Evening train 16211 (leave_desk ~16:16) must hit 30s CRITICAL polling at 16:15
+    daemon.store.state_data["state"] = rail_daemon.STATE_EVENING_TRACKING
+    daemon.store.state_data["evening_train"] = "16211"
+    daemon.store.state_data.pop("evening_leave_desk_time", None)
+    assert daemon.determine_poll_interval("16:15") == rail_daemon.POLL_TIER_CRITICAL
+
+
+def test_morning_stepped_out_sends_platform_delay_update(tmp_path):
+    """When user already stepped out (morning_stepped_out=True), delay alerts show platform wait message."""
+    state_file = str(tmp_path / "morning_plat.json")
+    store = rail_daemon.CommuteStateStore(file_path=state_file)
+    store.state_data["date"] = "2026-11-23"
+    store.state_data["state"] = rail_daemon.STATE_MORNING_TRACKING
+    store.state_data["morning_train"] = "66596"
+    store.state_data["morning_stepped_out"] = True
+    store.state_data["last_delay_reported"] = 0
+    store.state_data["last_step_out_reported"] = "08:15"
+
+    daemon = rail_daemon.RailDaemon(store=store)
+    daemon.bot.send_message = MagicMock()
+    daemon.store._sync_to_supabase = MagicMock()
+
+    weekday_morning = datetime(2026, 11, 23, 8, 22, 0, tzinfo=rail_daemon.IST_TZ)
+    scan_mock = {
+        "options": [
+            {
+                "train_no": "66596",
+                "train_name": "Hosur - Yesvantpur MEMU",
+                "projected_departure": "08:35",
+                "step_out_time": "08:25",
+                "dest_eta": "09:13",
+                "desk_eta": "09:43",
+                "delay_mins": 10,
+                "status": "BOARDING",
+                "current_location": "Rake: HOSUR (HSRA)",
+            }
+        ],
+        "recommended_train": {
+            "train_no": "66596",
+            "train_name": "Hosur - Yesvantpur MEMU",
+            "projected_departure": "08:35",
+            "step_out_time": "08:25",
+            "dest_eta": "09:13",
+            "desk_eta": "09:43",
+            "delay_mins": 10,
+            "status": "BOARDING",
+        },
+        "rake_turnaround": {
+            "incoming_rake_train": "66595",
+            "rake_current_station": "AEK",
+            "rake_current_station_name": "ANEKAL ROAD",
+            "rake_delay_mins": 10,
+        },
+        "statuses": {"66596": {"train_no": "66596", "stations": []}},
+    }
+
+    with patch("rail_tracker.scan_morning_commute_options", return_value=scan_mock):
+        daemon.handle_morning_tracking("08:22", now=weekday_morning)
+        assert daemon.bot.send_message.called
+        sent = daemon.bot.send_message.call_args[0][0]
+        assert "Platform Delay Update" in sent
+        assert "Hosur PF1" in sent
+        assert "at home" not in sent.lower()
+        assert "New Step-Out Time" not in sent
+
 
 
 

@@ -1,0 +1,463 @@
+{
+  "66584": {
+    "label": "Dharmapuri MEMU",
+    "history": [
+      {
+        "date": "13-Nov-2026",
+        "HSRA_delay": 35,
+        "CRLM_delay": 32,
+        "BLRR_delay": 35
+      },
+      {
+        "date": "12-Nov-2026",
+        "HSRA_delay": 42,
+        "CRLM_delay": 40,
+        "BLRR_delay": 42
+      },
+      {
+        "date": "11-Nov-2026",
+        "HSRA_delay": 60,
+        "CRLM_delay": 58,
+        "BLRR_delay": 60
+      },
+      {
+        "date": "10-Nov-2026",
+        "HSRA_delay": 25,
+        "CRLM_delay": 22,
+        "BLRR_delay": 25
+      },
+      {
+        "date": "09-Nov-2026",
+        "HSRA_delay": 40,
+        "CRLM_delay": 38,
+        "BLRR_delay": 40
+      },
+      {
+        "date": "07-Nov-2026",
+        "HSRA_delay": 15,
+        "CRLM_delay": 12,
+        "BLRR_delay": 15
+      },
+      {
+        "date": "06-Nov-2026",
+        "HSRA_delay": 71,
+        "CRLM_delay": 64,
+        "BLRR_delay": 71
+      }
+    ]
+  },
+  "66596": {
+    "label": "Morning MEMU",
+    "history": [
+      {
+        "date": "13-Nov-2026",
+        "CRLM_delay": 0,
+        "CRLM_raw": "On Time",
+        "BLRR_delay": 7,
+        "BLRR_raw": "00:07"
+      },
+      {
+        "date": "12-Nov-2026",
+        "CRLM_delay": 0,
+        "CRLM_raw": "On Time",
+        "BLRR_delay": 7,
+        "BLRR_raw": "00:07"
+      },
+      {
+        "date": "11-Nov-2026",
+        "CRLM_delay": 0,
+        "CRLM_raw": "On Time",
+        "BLRR_delay": 4,
+        "BLRR_raw": "00:04"
+      },
+      {
+        "date": "10-Nov-2026",
+        "CRLM_delay": 0,
+        "CRLM_raw": "On Time",
+        "BLRR_delay": 6,
+        "BLRR_raw": "00:06"
+      },
+      {
+        "date": "09-Nov-2026",
+        "CRLM_delay": 0,
+        "CRLM_raw": "On Time",
+        "BLRR_delay": 7,
+        "BLRR_raw": "00:07"
+      },
+      {
+        "date": "07-Nov-2026",
+        "CRLM_delay": 0,
+        "CRLM_raw": "On Time",
+        "BLRR_delay": 4,
+        "BLRR_raw": "00:04"
+      },
+      {
+        "date": "06-Nov-2026",
+        "CRLM_delay": 10,
+        "CRLM_raw": "00:10",
+        "BLRR_delay": 19,
+        "BLRR_raw": "00:19"
+      }
+    ]
+  },
+  "16212": {
+    "label": "Morning Express",
+    "history": [
+      {
+        "date": "13-Nov-2026",
+        "CRLM_delay": 44,
+        "CRLM_raw": "00:44",
+        "BLRR_delay": 46,
+        "BLRR_raw": "00:46"
+      },
+      {
+        "date": "12-Nov-2026",
+        "CRLM_delay": 60,
+        "CRLM_raw": "01:00",
+        "BLRR_delay": 62,
+        "BLRR_raw": "01:02"
+      },
+      {
+        "date": "11-Nov-2026",
+        "CRLM_delay": 64,
+        "CRLM_raw": "01:04",
+        "BLRR_delay": 66,
+        "BLRR_raw": "01:06"
+      },
+      {
+        "date": "10-Nov-2026",
+        "CRLM_delay": 17,
+        "CRLM_raw": "00:17",
+        "BLRR_delay": 64,
+        "BLRR_raw": "01:04"
+      },
+      {
+        "date": "09-Nov-2026",
+        "CRLM_delay": 3,
+        "CRLM_raw": "00:03",
+        "BLRR_delay": 51,
+        "BLRR_raw": "00:51"
+      },
+      {
+        "date": "08-Nov-2026",
+        "CRLM_delay": 9,
+        "CRLM_raw": "00:09",
+        "BLRR_delay": 56,
+        "BLRR_raw": "00:56"
+      },
+      {
+        "date": "06-Nov-2026",
+        "CRLM_delay": 61,
+        "CRLM_raw": "01:01",
+        "BLRR_delay": 62,
+        "BLRR_raw": "01:02"
+      }
+    ]
+  },
+  "66585": {
+    "label": "Evening MEMU 15:48",
+    "history": [
+      {
+        "date": "13-Nov-2026",
+        "BLRR_delay": 8,
+        "BLRR_raw": "00:08",
+        "CRLM_delay": 4,
+        "CRLM_raw": "00:04"
+      },
+      {
+        "date": "12-Nov-2026",
+        "BLRR_delay": 3,
+        "BLRR_raw": "00:03",
+        "CRLM_delay": 0,
+        "CRLM_raw": "On Time"
+      },
+      {
+        "date": "11-Nov-2026",
+        "BLRR_delay": 1,
+        "BLRR_raw": "00:01",
+        "CRLM_delay": 0,
+        "CRLM_raw": "On Time"
+      },
+      {
+        "date": "10-Nov-2026",
+        "BLRR_delay": 0,
+        "BLRR_raw": "On Time",
+        "CRLM_delay": 0,
+        "CRLM_raw": "On Time"
+      },
+      {
+        "date": "09-Nov-2026",
+        "BLRR_delay": 7,
+        "BLRR_raw": "00:07",
+        "CRLM_delay": 3,
+        "CRLM_raw": "00:03"
+      },
+      {
+        "date": "07-Nov-2026",
+        "BLRR_delay": 19,
+        "BLRR_raw": "00:19",
+        "CRLM_delay": 15,
+        "CRLM_raw": "00:15"
+      },
+      {
+        "date": "06-Nov-2026",
+        "BLRR_delay": 11,
+        "BLRR_raw": "00:11",
+        "CRLM_delay": 7,
+        "CRLM_raw": "00:07"
+      }
+    ]
+  },
+  "16211": {
+    "label": "Evening Express 16:42",
+    "history": [
+      {
+        "date": "13-Nov-2026",
+        "BLRR_delay": 21,
+        "BLRR_raw": "00:21",
+        "CRLM_delay": 20,
+        "CRLM_raw": "00:20"
+      },
+      {
+        "date": "12-Nov-2026",
+        "BLRR_delay": 18,
+        "BLRR_raw": "00:18",
+        "CRLM_delay": 20,
+        "CRLM_raw": "00:20"
+      },
+      {
+        "date": "11-Nov-2026",
+        "BLRR_delay": 16,
+        "BLRR_raw": "00:16",
+        "CRLM_delay": 18,
+        "CRLM_raw": "00:18"
+      },
+      {
+        "date": "10-Nov-2026",
+        "BLRR_delay": 19,
+        "BLRR_raw": "00:19",
+        "CRLM_delay": 21,
+        "CRLM_raw": "00:21"
+      },
+      {
+        "date": "09-Nov-2026",
+        "BLRR_delay": 18,
+        "BLRR_raw": "00:18",
+        "CRLM_delay": 20,
+        "CRLM_raw": "00:20"
+      },
+      {
+        "date": "08-Nov-2026",
+        "BLRR_delay": 23,
+        "BLRR_raw": "00:23",
+        "CRLM_delay": 24,
+        "CRLM_raw": "00:24"
+      },
+      {
+        "date": "07-Nov-2026",
+        "BLRR_delay": 39,
+        "BLRR_raw": "00:39",
+        "CRLM_delay": 38,
+        "CRLM_raw": "00:38"
+      },
+      {
+        "date": "06-Nov-2026",
+        "BLRR_delay": 27,
+        "BLRR_raw": "00:27",
+        "CRLM_delay": 29,
+        "CRLM_raw": "00:29"
+      }
+    ]
+  },
+  "66583": {
+    "label": "Evening MEMU 19:00",
+    "history": [
+      {
+        "date": "13-Nov-2026",
+        "BLRR_delay": 12,
+        "BLRR_raw": "00:12",
+        "CRLM_delay": 9,
+        "CRLM_raw": "00:09"
+      },
+      {
+        "date": "12-Nov-2026",
+        "BLRR_delay": 22,
+        "BLRR_raw": "00:22",
+        "CRLM_delay": 19,
+        "CRLM_raw": "00:19"
+      },
+      {
+        "date": "11-Nov-2026",
+        "BLRR_delay": 21,
+        "BLRR_raw": "00:21",
+        "CRLM_delay": 18,
+        "CRLM_raw": "00:18"
+      },
+      {
+        "date": "10-Nov-2026",
+        "BLRR_delay": 19,
+        "BLRR_raw": "00:19",
+        "CRLM_delay": 16,
+        "CRLM_raw": "00:16"
+      },
+      {
+        "date": "09-Nov-2026",
+        "BLRR_delay": 25,
+        "BLRR_raw": "00:25",
+        "CRLM_delay": 22,
+        "CRLM_raw": "00:22"
+      },
+      {
+        "date": "08-Nov-2026",
+        "BLRR_delay": 15,
+        "BLRR_raw": "00:15",
+        "CRLM_delay": 12,
+        "CRLM_raw": "00:12"
+      },
+      {
+        "date": "07-Nov-2026",
+        "BLRR_delay": 16,
+        "BLRR_raw": "00:16",
+        "CRLM_delay": 13,
+        "CRLM_raw": "00:13"
+      },
+      {
+        "date": "06-Nov-2026",
+        "BLRR_delay": 25,
+        "BLRR_raw": "00:25",
+        "CRLM_delay": 22,
+        "CRLM_raw": "00:22"
+      }
+    ]
+  },
+  "16232": {
+    "label": "Evening Express 19:35",
+    "history": [
+      {
+        "date": "13-Nov-2026",
+        "CRLM_delay": 14,
+        "CRLM_raw": "00:14"
+      },
+      {
+        "date": "12-Nov-2026",
+        "CRLM_delay": 25,
+        "CRLM_raw": "00:25"
+      },
+      {
+        "date": "11-Nov-2026",
+        "CRLM_delay": 12,
+        "CRLM_raw": "00:12"
+      },
+      {
+        "date": "10-Nov-2026",
+        "CRLM_delay": 14,
+        "CRLM_raw": "00:14"
+      },
+      {
+        "date": "09-Nov-2026",
+        "CRLM_delay": 20,
+        "CRLM_raw": "00:20"
+      },
+      {
+        "date": "07-Nov-2026",
+        "CRLM_delay": 14,
+        "CRLM_raw": "00:14"
+      },
+      {
+        "date": "06-Nov-2026",
+        "CRLM_delay": 23,
+        "CRLM_raw": "00:23"
+      }
+    ]
+  },
+  "16527": {
+    "label": "Evening Express 20:45",
+    "history": [
+      {
+        "date": "13-Nov-2026",
+        "CRLM_delay": 14,
+        "CRLM_raw": "00:14"
+      },
+      {
+        "date": "12-Nov-2026",
+        "CRLM_delay": 17,
+        "CRLM_raw": "00:17"
+      },
+      {
+        "date": "11-Nov-2026",
+        "CRLM_delay": 15,
+        "CRLM_raw": "00:15"
+      },
+      {
+        "date": "10-Nov-2026",
+        "CRLM_delay": 7,
+        "CRLM_raw": "00:07"
+      },
+      {
+        "date": "09-Nov-2026",
+        "CRLM_delay": 17,
+        "CRLM_raw": "00:17"
+      },
+      {
+        "date": "08-Nov-2026",
+        "CRLM_delay": 13,
+        "CRLM_raw": "00:13"
+      },
+      {
+        "date": "07-Nov-2026",
+        "CRLM_delay": 43,
+        "CRLM_raw": "00:43"
+      },
+      {
+        "date": "06-Nov-2026",
+        "CRLM_delay": 23,
+        "CRLM_raw": "00:23"
+      }
+    ]
+  },
+  "16236": {
+    "label": "Evening Express 21:50",
+    "history": [
+      {
+        "date": "13-Nov-2026",
+        "CRLM_delay": 38,
+        "CRLM_raw": "00:38"
+      },
+      {
+        "date": "12-Nov-2026",
+        "CRLM_delay": 26,
+        "CRLM_raw": "00:26"
+      },
+      {
+        "date": "11-Nov-2026",
+        "CRLM_delay": 16,
+        "CRLM_raw": "00:16"
+      },
+      {
+        "date": "10-Nov-2026",
+        "CRLM_delay": 45,
+        "CRLM_raw": "00:45"
+      },
+      {
+        "date": "09-Nov-2026",
+        "CRLM_delay": 6,
+        "CRLM_raw": "00:06"
+      },
+      {
+        "date": "08-Nov-2026",
+        "CRLM_delay": 16,
+        "CRLM_raw": "00:16"
+      },
+      {
+        "date": "07-Nov-2026",
+        "CRLM_delay": 24,
+        "CRLM_raw": "00:24"
+      },
+      {
+        "date": "06-Nov-2026",
+        "CRLM_delay": 27,
+        "CRLM_raw": "00:27"
+      }
+    ]
+  }
+}

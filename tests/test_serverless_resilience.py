@@ -34,7 +34,7 @@ def test_blast_radius_rail_status_when_modules_unavailable(client):
         assert "step_out_time" in data
         assert "lead_times" in data
         assert data["lead_times"]["home_to_pf1"] == 10
-        assert data["morning_scan"]["recommended_train"]["train_no"] in ("66596", "06278", "16212")
+        assert data["morning_scan"]["recommended_train"]["train_no"] in ("66596", "66584", "06278", "16212")
 
 
 def test_blast_radius_rail_history_when_modules_unavailable(client):
@@ -69,12 +69,13 @@ def test_serverless_timeout_guard_triggers_fast_fallback(client):
         assert data["status"] == "ok"
         assert "morning_scan" in data
         assert "rake_turnaround" in data
-        assert data["morning_scan"]["recommended_train"]["train_no"] in ("66596", "06278", "16212")
+        assert data["morning_scan"]["recommended_train"]["train_no"] in ("66596", "66584", "06278", "16212")
         assert data["lead_times"]["home_to_pf1"] == 10
 
 
 def test_serverless_timeout_guard_with_supabase_cache(client):
     """When live CRIS times out, cached Supabase state is used to restore live morning delay."""
+    from datetime import datetime
     cached_supabase = {
         "state": "MORNING_TRACKING",
         "morning_train": "66596",
@@ -82,7 +83,9 @@ def test_serverless_timeout_guard_with_supabase_cache(client):
         "morning_projected_dep": "08:45",
         "morning_delay_mins": 20,
     }
-    with patch("api.index.asyncio.wait_for", side_effect=asyncio.TimeoutError()), \
+    morning_dt = datetime(2026, 11, 23, 8, 15, 0, tzinfo=api_index.IST_TZ)
+    with patch("api.index.get_ist_now", return_value=morning_dt), \
+         patch("api.index.asyncio.wait_for", side_effect=asyncio.TimeoutError()), \
          patch("api.index._fetch_supabase_commute_state", new=AsyncMock(return_value=cached_supabase)):
         resp = client.get("/api/rail/status")
         assert resp.status_code == 200
@@ -91,6 +94,17 @@ def test_serverless_timeout_guard_with_supabase_cache(client):
         assert data["step_out_time"] == "08:35"
         assert data["morning_scan"]["recommended_train"]["delay_mins"] == 20
         assert data["morning_scan"]["recommended_train"]["projected_departure"] == "08:45"
+
+
+def test_vercel_rewrite_rail_history_dispatch(client):
+    """Verify Vercel _vercel_path rewrite routes /api/rail/history to api_rail_history instead of root get_status()."""
+    resp = client.get("/api/index.py?_vercel_path=api/rail/history&days=14")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["status"] == "ok"
+    assert data["days"] == 14
+    assert "corridor_trains" in data
+    assert "stats" in data
 
 
 def test_cryptography_missing_guard_in_rail_tracker():

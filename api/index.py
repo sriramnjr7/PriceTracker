@@ -274,12 +274,11 @@ async def root(request: Request):
             return await api_auth_login(payload)
         elif method == "OPTIONS":
             return JSONResponse(content={"ok": True})
-    elif "history" in clean:
+    elif re.search(r"products/\d+/history", clean):
         match = re.search(r"products/(\d+)/history", clean)
-        if match:
-            prod_id = int(match.group(1))
-            rng = request.query_params.get("range") or request.query_params.get("timeframe") or "weekly"
-            return await get_product_price_history(prod_id, timeframe=rng)
+        prod_id = int(match.group(1))
+        rng = request.query_params.get("range") or request.query_params.get("timeframe") or "weekly"
+        return await get_product_price_history(prod_id, timeframe=rng)
     elif "cron" in clean:
         return await cron_sweep(request)
     elif "trigger-runner" in clean or "trigger_runner" in clean:
@@ -1487,7 +1486,7 @@ def _build_offline_rail_status(now_time: str, state_data: dict[str, Any]) -> dic
                 "estimated_departure": "15:43",
                 "leave_desk_time": "15:23",
                 "lead_time_mins": 20,
-                "hosur_eta": "16:34",
+                "hosur_eta": "16:45",
                 "delay_mins": 0,
                 "milestone_station": "BAND",
                 "status": "VIABLE",
@@ -1543,11 +1542,11 @@ def _build_offline_rail_status(now_time: str, state_data: dict[str, Any]) -> dic
                 "train_no": "16527",
                 "train_name": "Yesvantpur - Kannur Express",
                 "boarding_station": "CRLM",
-                "scheduled_departure": "20:45",
-                "estimated_departure": "20:45",
-                "leave_desk_time": "20:20",
+                "scheduled_departure": "20:44",
+                "estimated_departure": "20:44",
+                "leave_desk_time": "20:19",
                 "lead_time_mins": 25,
-                "hosur_eta": "21:35",
+                "hosur_eta": "21:13",
                 "delay_mins": 0,
                 "milestone_station": "BAND",
                 "status": "VIABLE",
@@ -1558,11 +1557,11 @@ def _build_offline_rail_status(now_time: str, state_data: dict[str, Any]) -> dic
                 "train_no": "16236",
                 "train_name": "Tuticorin Express",
                 "boarding_station": "CRLM",
-                "scheduled_departure": "21:50",
-                "estimated_departure": "21:50",
-                "leave_desk_time": "21:25",
+                "scheduled_departure": "21:49",
+                "estimated_departure": "21:49",
+                "leave_desk_time": "21:24",
                 "lead_time_mins": 25,
-                "hosur_eta": "22:50",
+                "hosur_eta": "22:23",
                 "delay_mins": 0,
                 "milestone_station": "BNC",
                 "status": "VIABLE",
@@ -1884,7 +1883,7 @@ async def api_rail_history(days: Any = Query(default=14)):
                     "days": days_int,
                     "stats": {},
                     "history": {},
-                    "corridor_trains": ["66596", "06278", "16212", "16232", "16236", "16586", "16527", "11006"],
+                    "corridor_trains": ["66596", "66584", "16212", "66585", "16211", "66583", "16232", "16527", "16236"],
                 }
             )
 

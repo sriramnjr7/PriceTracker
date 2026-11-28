@@ -118,6 +118,8 @@ class TelegramClient:
         self.base_url = f"https://api.telegram.org/bot{self.token}" if self.token else ""
         self.store = store
         self._recent_dispatches: Dict[str, float] = {}
+        self.last_send_ambiguous: bool = False
+        self.last_send_error: Optional[str] = None
 
     def is_proactive_alert_allowed(self) -> bool:
         """
@@ -174,7 +176,8 @@ class TelegramClient:
         safe_text = text if len(text) <= 4000 else (text[:3985] + "\n...[truncated]")
 
         # Autonomous / Proactive message de-duplication:
-        # Never send identical message text to same chat within 45 seconds
+        # Never send identical message text to same chat within 45 seconds (only retained on send or ambiguous timeout)
+        msg_hash: Optional[str] = None
         if not is_direct_reply:
             import hashlib
             msg_hash = hashlib.md5(f"{target_chat}:{safe_text}".encode("utf-8")).hexdigest()
@@ -197,6 +200,8 @@ class TelegramClient:
         if reply_markup:
             payload["reply_markup"] = reply_markup
 
+        self.last_send_ambiguous = False
+        self.last_send_error = None
         try:
             req = urllib.request.Request(
                 url,
@@ -205,7 +210,16 @@ class TelegramClient:
             )
             with urllib.request.urlopen(req, timeout=12) as resp:
                 res = json.loads(resp.read().decode("utf-8"))
-                return res.get("result")
+                result = res.get("result")
+                msg_id = result.get("message_id") if isinstance(result, dict) else None
+                logger.info(
+                    "Telegram message dispatched (chat=%s, message_id=%s, direct=%s, len=%d)",
+                    target_chat,
+                    msg_id,
+                    is_direct_reply,
+                    len(safe_text),
+                )
+                return result
         except urllib.error.HTTPError as http_err:
             # Fallback ONLY for HTTP 400 Bad Request entity parse error (e.g. unescaped Markdown)
             if http_err.code == 400 and payload.get("parse_mode"):
@@ -220,16 +234,32 @@ class TelegramClient:
                     )
                     with urllib.request.urlopen(retry_req, timeout=12) as resp:
                         res = json.loads(resp.read().decode("utf-8"))
-                        return res.get("result")
+                        result = res.get("result")
+                        msg_id = result.get("message_id") if isinstance(result, dict) else None
+                        logger.info(
+                            "Telegram plain-text fallback dispatched (chat=%s, message_id=%s, direct=%s)",
+                            target_chat,
+                            msg_id,
+                            is_direct_reply,
+                        )
+                        return result
                 except Exception as retry_exc:
+                    self.last_send_error = str(retry_exc)
+                    self.last_send_ambiguous = "timed out" in str(retry_exc).lower()
                     logger.error("Retry sending plain Telegram message also failed: %s", retry_exc)
             else:
+                self.last_send_error = str(http_err)
                 logger.error("HTTP error sending Telegram message: %s", http_err)
+            if msg_hash and not self.last_send_ambiguous and hasattr(self, "_recent_dispatches"):
+                self._recent_dispatches.pop(msg_hash, None)
             return None
         except Exception as exc:
-            # Socket timeouts, connection resets, etc. must NOT be retried as plain text,
-            # because Telegram server may have already processed and dispatched the message.
+            # Socket read timeouts may have already been processed by Telegram; connection resets/refusals have not.
+            self.last_send_error = str(exc)
+            self.last_send_ambiguous = isinstance(exc, TimeoutError) or "timed out" in str(exc).lower()
             logger.error("Network or timeout sending Telegram message (%s). Skipped retry to prevent duplicate dispatch.", exc)
+            if msg_hash and not self.last_send_ambiguous and hasattr(self, "_recent_dispatches"):
+                self._recent_dispatches.pop(msg_hash, None)
             return None
 
     # Reference to original send_message for resilience unit tests
@@ -335,6 +365,7 @@ class CommuteStateStore:
 
     def __init__(self, file_path: Optional[str] = None):
         self.file_path = file_path if file_path is not None else LOCAL_STATE_FILE
+        self._alerts_col_supported: bool = True
         self.state_data = self._load()
 
     def _get_today_str(self) -> str:
@@ -406,6 +437,8 @@ class CommuteStateStore:
                 "notes": self.state_data.get("notes", ""),
                 "last_updated": self.state_data.get("last_updated", get_ist_now().isoformat()),
             }
+            if not getattr(self, "_alerts_col_supported", True):
+                payload.pop("alerts_enabled", None)
             req = urllib.request.Request(
                 url,
                 data=json.dumps(payload).encode("utf-8"),
@@ -428,11 +461,13 @@ class CommuteStateStore:
                 except Exception:
                     pass
                 if http_err.code == 400 and ("pgrst204" in err_body.lower() or "alerts_enabled" in err_body.lower()):
-                    logger.warning(
-                        "Supabase commute_daily_state schema cache missing alerts_enabled column (PGRST204: %s). "
-                        "Retrying upsert without alerts_enabled to preserve core telemetry.",
-                        err_body.strip(),
-                    )
+                    if getattr(self, "_alerts_col_supported", True):
+                        logger.warning(
+                            "Supabase commute_daily_state schema cache missing alerts_enabled column (PGRST204: %s). "
+                            "Retrying upsert without alerts_enabled and suppressing repeat PGRST204 warnings.",
+                            err_body.strip(),
+                        )
+                    self._alerts_col_supported = False
                     fallback_payload = dict(payload)
                     fallback_payload.pop("alerts_enabled", None)
                     fallback_req = urllib.request.Request(
@@ -481,22 +516,35 @@ class CommuteStateStore:
                         if row["state"] in (STATE_WFH, STATE_BIKE, STATE_WEEKEND_REST):
                             self.state_data["state"] = row["state"]
                             changed = True
+                    remote_updated = str(row.get("last_updated") or "")
+                    local_updated = str(self.state_data.get("last_updated") or "")
+                    remote_is_newer = (not remote_updated) or (not local_updated) or (remote_updated > local_updated)
+                    remote_notes = str(row.get("notes") or "")
+                    is_manual_override = any(
+                        tok in remote_notes
+                        for tok in ("Tracking evening train", "Tracking morning train", "Manual", "dashboard")
+                    )
+
                     if row.get("evening_train") and row["evening_train"] != self.state_data.get("evening_train"):
-                        self.state_data["evening_train"] = row["evening_train"]
-                        self.state_data["evening_milestone_fired"] = False
-                        self.state_data["evening_stepped_out"] = False
-                        self.state_data["evening_completed"] = False
-                        self.state_data["last_evening_delay_reported"] = 0
-                        self.state_data["user_manually_selected_train"] = True
-                        changed = True
+                        if remote_is_newer:
+                            self.state_data["evening_train"] = row["evening_train"]
+                            self.state_data["evening_milestone_fired"] = False
+                            self.state_data["evening_stepped_out"] = False
+                            self.state_data["evening_completed"] = False
+                            self.state_data["last_evening_delay_reported"] = 0
+                            if is_manual_override or not remote_updated:
+                                self.state_data["user_manually_selected_train"] = True
+                            changed = True
                     if row.get("morning_train") and row["morning_train"] != self.state_data.get("morning_train"):
-                        self.state_data["morning_train"] = row["morning_train"]
-                        self.state_data["morning_stepped_out"] = False
-                        self.state_data["morning_milestone_fired"] = False
-                        self.state_data["morning_completed"] = False
-                        self.state_data["last_delay_reported"] = 0
-                        self.state_data["user_manually_selected_train"] = True
-                        changed = True
+                        if remote_is_newer:
+                            self.state_data["morning_train"] = row["morning_train"]
+                            self.state_data["morning_stepped_out"] = False
+                            self.state_data["morning_milestone_fired"] = False
+                            self.state_data["morning_completed"] = False
+                            self.state_data["last_delay_reported"] = 0
+                            if is_manual_override or not remote_updated:
+                                self.state_data["user_manually_selected_train"] = True
+                            changed = True
                     if changed:
                         self.save(sync_supabase=False)
                         logger.info(
@@ -548,6 +596,8 @@ class RailDaemon:
         self.last_track_poll_time: float = 0.0
         self.last_sent_alert_hash: str = ""
         self.last_sent_alert_time: float = 0.0
+        self._last_morning_prompt_attempt: float = 0.0
+        self._last_evening_prompt_attempt: float = 0.0
 
     # -------------------------------------------------------------------------
     # Telegram In-Line Keyboards
@@ -558,7 +608,7 @@ class RailDaemon:
             "inline_keyboard": [
                 [
                     {"text": "🚆 MEMU 66596 (08:25)", "callback_data": "train:66596"},
-                    {"text": "🚆 MEMU 06278 (Dharmapuri)", "callback_data": "train:06278"},
+                    {"text": "🚆 MEMU 66584 (Dharmapuri)", "callback_data": "train:66584"},
                 ],
                 [
                     {"text": "🚆 Exp 16212 (08:20)", "callback_data": "train:16212"},
@@ -676,8 +726,20 @@ class RailDaemon:
         )
 
         # Alerts master kill switch guard: suppress proactive prompt if alerts disabled
+        if (time.time() - getattr(self, "_last_morning_prompt_attempt", 0.0)) < 45 and not self.store.state_data.get("morning_prompt_sent"):
+            logger.info("Delaying morning prompt retry inside 45s cooldown")
+            return
+
         if self.store.state_data.get("alerts_enabled", True):
-            self.bot.send_message(msg, reply_markup=self.get_morning_keyboard())
+            self._last_morning_prompt_attempt = time.time()
+            sent_res = self.bot.send_message(msg, reply_markup=self.get_morning_keyboard())
+            ambiguous = bool(getattr(self.bot, "last_send_ambiguous", False))
+            if sent_res is None and not ambiguous:
+                logger.warning("Morning prompt dispatch failed (%s); will retry automatically without locking morning_prompt_sent", getattr(self.bot, "last_send_error", "unknown"))
+                self.store.state_data["morning_train"] = rec["train_no"]
+                self.store.state_data["last_recommended_train"] = rec["train_no"]
+                self.store.save(sync_supabase=True)
+                return
         else:
             logger.info("Suppressed morning prompt push alert: Alerts are muted (alerts_enabled=False)")
 
@@ -686,11 +748,11 @@ class RailDaemon:
         self.store.state_data["morning_prompt_sent"] = True
         self.store.state_data["morning_train"] = rec["train_no"]
         self.store.state_data["last_recommended_train"] = rec["train_no"]
-        self.store.save()
+        self.store.save(sync_supabase=True)
 
     def handle_morning_tracking(self, current_time: str, now: Optional[datetime] = None) -> None:
         """
-        Continuously tracks active morning train (16212 Salem Exp, 66596 MEMU, or 06278 MEMU).
+        Continuously tracks active morning train (16212 Salem Exp, 66596 MEMU, or 66584 MEMU).
         Dynamically shifts step-out alerts, detects recommendation flips, and pushes alerts.
         """
         if now is None:
@@ -731,7 +793,7 @@ class RailDaemon:
         self.store.state_data["morning_delay_mins"] = current_delay
 
         # 1. Physical Milestone Step-Out Check
-        # Sriram's physical milestone rule: When Train 16212 or 06278 reaches / clears Kelamangalam (KMLM),
+        # Sriram's physical milestone rule: When Train 16212 or 66584 reaches / clears Kelamangalam (KMLM),
         # or incoming rake 66595 reaches Hosur, trigger immediate STEP OUT NOW notification!
         if not self.store.state_data.get("morning_stepped_out"):
             active_status = scan.get("statuses", {}).get(active_train) or rail_tracker.get_live_train_status(active_train)
@@ -811,17 +873,35 @@ class RailDaemon:
             last_dep = self.store.state_data.get("morning_projected_dep", projected_dep)
             dep_diff = rail_tracker.minutes_difference(last_dep, projected_dep)
 
-            if current_delay > last_reported_delay:
-                extra_mins = current_delay - last_reported_delay
-                if rail_tracker.minutes_difference(current_time, step_out_time) >= 5:
-                    time_note = f"⏳ Departure delayed by an additional *{extra_mins} mins*. You have an extra *{extra_mins} mins* at home! Relax."
+            already_stepped_out = bool(self.store.state_data.get("morning_stepped_out"))
+            if already_stepped_out:
+                if current_delay > last_reported_delay:
+                    extra_mins = current_delay - last_reported_delay
+                    time_note = f"⏳ Train running an additional *{extra_mins} mins* late. Revised Hosur PF1 departure: ~*{projected_dep} AM*."
+                elif current_delay < last_reported_delay:
+                    made_up = last_reported_delay - current_delay
+                    time_note = f"⚡ Train made up *{made_up} mins*! Expected at Hosur PF1 earlier (~*{projected_dep} AM*)."
                 else:
-                    time_note = f"⏳ Departure delayed by an additional *{extra_mins} mins*. Revised Hosur departure: ~*{projected_dep} AM*."
-            elif current_delay < last_reported_delay:  # Train made up time
-                made_up = last_reported_delay - current_delay
-                time_note = f"⚡ Train made up *{made_up} mins*! Departure moved EARLIER to ~*{projected_dep} AM*. Prepare to leave sooner!"
+                    time_note = f"ℹ️ Revised departure from Hosur PF1 is ~*{projected_dep} AM*."
+                header_title = f"⚠️ *Platform Delay Update: Train {active_train}*"
+                step_out_line = f"• *Platform Status*: En route / waiting at Hosur PF1 (dep ~*{projected_dep} AM*)"
             else:
-                time_note = f"ℹ️ Revised departure from Hosur is ~*{projected_dep} AM*."
+                if current_delay > last_reported_delay:
+                    extra_mins = current_delay - last_reported_delay
+                    if rail_tracker.minutes_difference(current_time, step_out_time) >= 5:
+                        time_note = f"⏳ Departure delayed by an additional *{extra_mins} mins*. You have an extra *{extra_mins} mins* at home! Relax."
+                    else:
+                        time_note = f"⏳ Departure delayed by an additional *{extra_mins} mins*. Revised Hosur departure: ~*{projected_dep} AM*."
+                elif current_delay < last_reported_delay:  # Train made up time
+                    made_up = last_reported_delay - current_delay
+                    time_note = f"⚡ Train made up *{made_up} mins*! Departure moved EARLIER to ~*{projected_dep} AM*. Prepare to leave sooner!"
+                else:
+                    time_note = f"ℹ️ Revised departure from Hosur is ~*{projected_dep} AM*."
+                header_title = f"⚠️ *Commute Delay Alert: Train {active_train}*"
+                if rail_tracker.minutes_difference(current_time, step_out_time) < 0:
+                    step_out_line = f"• *Step-Out Status*: Train is approaching Hosur (step out immediately!)"
+                else:
+                    step_out_line = f"• *New Step-Out Time*: ~*{step_out_time} AM* (was {last_reported_step_out})"
 
             if active_train == rail_tracker.MORNING_TRAIN_MEMU:
                 rake_loc_str = f"*{rake.get('rake_current_station_name', 'En route')}* ({rake.get('rake_current_station', '')})"
@@ -830,14 +910,8 @@ class RailDaemon:
                 loc_str = active_opt.get("current_location", "En route")
                 delay_reason_str = f"Train {active_train} is currently near *{loc_str}* with +{current_delay}m delay."
 
-            # Sanitize past-time step-out calculation
-            if rail_tracker.minutes_difference(current_time, step_out_time) < 0:
-                step_out_line = f"• *Step-Out Status*: Train is approaching Hosur (step out immediately!)"
-            else:
-                step_out_line = f"• *New Step-Out Time*: ~*{step_out_time} AM* (was {last_reported_step_out})"
-
             delay_msg = (
-                f"⚠️ *Commute Delay Alert: Train {active_train} ({active_opt['train_name']})*\n\n"
+                f"{header_title} ({active_opt['train_name']})\n\n"
                 f"Hey Sriram, there is a delay! {delay_reason_str}\n"
                 f"• *Current Delay*: *{current_delay} mins*\n"
                 f"• *Revised Hosur Departure*: ~*{projected_dep} AM*\n"
@@ -940,9 +1014,19 @@ class RailDaemon:
         
         msg += f"\nSelect which train you plan to take tonight:"
 
+        if (time.time() - getattr(self, "_last_evening_prompt_attempt", 0.0)) < 45 and not self.store.state_data.get("evening_prompt_sent"):
+            logger.info("Delaying evening prompt retry inside 45s cooldown")
+            return
+
         # Alerts master kill switch guard: suppress proactive prompt if alerts disabled
         if self.store.state_data.get("alerts_enabled", True):
-            self.bot.send_message(msg, reply_markup=self.get_evening_keyboard())
+            self._last_evening_prompt_attempt = time.time()
+            sent_res = self.bot.send_message(msg, reply_markup=self.get_evening_keyboard())
+            ambiguous = bool(getattr(self.bot, "last_send_ambiguous", False))
+            if sent_res is None and not ambiguous:
+                logger.warning("Evening prompt dispatch failed (%s); will retry automatically without locking evening_prompt_sent", getattr(self.bot, "last_send_error", "unknown"))
+                self.store.transition_state(STATE_EVENING_PROMPT, "Evening prompt delivery failed; pending retry")
+                return
         else:
             logger.info("Suppressed evening prompt push alert: Proactive alerts are muted (alerts_enabled=False)")
 
@@ -987,12 +1071,14 @@ class RailDaemon:
         active_train = self.store.state_data.get("evening_train", "16232")
         active_opt = next((o for o in options if o.get("train_no") == active_train), None)
 
-        status = rail_tracker.get_live_train_status(active_train)
+        status = (active_opt.get("live_status") if active_opt else None) or rail_tracker.get_live_train_status(active_train)
 
         target_station = (active_opt.get("boarding_station") if active_opt else None) or ("BLRR" if active_train in ("66585", "16211", "66583") else "CRLM")
         target_name = "Bellandur Road (BLRR)" if target_station == "BLRR" else "Carmelaram (CRLM)"
         lead_time = (active_opt.get("lead_time_mins") if active_opt else None) or (LEAD_TIME_BLRR if target_station == "BLRR" else LEAD_TIME_CRLM)
         leave_desk_time = (active_opt.get("leave_desk_time") if active_opt else None) or ""
+        if leave_desk_time:
+            self.store.state_data["evening_leave_desk_time"] = leave_desk_time
         boarding_eta = (
             (active_opt.get("estimated_departure") if active_opt else None)
             or (active_opt.get("boarding_sta") if active_opt else None)
@@ -1228,7 +1314,7 @@ class RailDaemon:
                 f"• *Alerts Master*: {alerts_label}\n"
                 f"• *Status*: Weekend rest mode active. Autonomous commute prompts & proactive delay alerts are paused.\n"
                 f"• *Next Commute*: Monday morning at *06:45 AM* (Morning Corridor Scan)\n"
-                f"• *Corridor Trains*: 06278 (07:07), 66596 (08:26), 16212 (08:54)\n"
+                f"• *Corridor Trains*: 66584 (06:27), 66596 (08:25), 16212 (08:20)\n"
                 f"• *Current Time*: {now_str} IST\n\n"
                 f"💡 _Tip: Interactive commands like `/train <no>`, `/rake`, `/station <stn>`, `/delays`, and `/eta` remain fully functional._"
             )
@@ -1256,7 +1342,7 @@ class RailDaemon:
                 f"• *Alerts Master*: {alerts_label}\n"
                 f"• *Status*: Commute windows closed for the night. Silent mode active (zero notifications).\n"
                 f"• *Next Wake-Up*: {wake_target} at *06:45 AM* (Morning Corridor Scan)\n"
-                f"• *Corridor Trains*: 06278 (07:07), 66596 (08:26), 16212 (08:54)\n"
+                f"• *Corridor Trains*: 66584 (06:27), 66596 (08:25), 16212 (08:20)\n"
                 f"• *Current Time*: {now_str} IST\n\n"
                 f"💡 _Tip: Send `/morning` to preview tomorrow's schedule, or `/reset` to force daytime mode._"
             )
@@ -1413,7 +1499,7 @@ class RailDaemon:
                 "Telemetry data initializing... Serving default corridor baseline:\n"
                 "• *66596* (Hosur MEMU | BLRR): P50: *5m* | P90: *20m* | On-Time: *75%*\n"
                 "• *16212* (Salem Exp | BLRR): P50: *12m* | P90: *35m* | On-Time: *65%*\n"
-                "• *06278* (Dharmapuri MEMU | BLRR): P50: *8m* | P90: *25m* | On-Time: *70%*\n"
+                "• *66584* (Dharmapuri MEMU | BLRR): P50: *8m* | P90: *25m* | On-Time: *70%*\n"
                 "• *16232* (Mailaduturai Exp | CRLM): P50: *10m* | P90: *30m* | On-Time: *68%*\n"
             )
         else:
@@ -1601,16 +1687,31 @@ class RailDaemon:
             diff_to_step_out = rail_tracker.minutes_difference(current_time, step_out)
             diff_to_dep = rail_tracker.minutes_difference(current_time, proj_dep)
 
-            # Critical window: within 20 mins before step-out, or between step-out and departure + 10m
-            if (-10 <= diff_to_dep <= 30) or (0 <= diff_to_step_out <= 20):
+            # Critical window: within 20 mins before step-out, or between step-out and departure + 20m
+            if (-20 <= diff_to_dep <= 30) or (0 <= diff_to_step_out <= 20):
                 return POLL_TIER_CRITICAL   # 30s in critical window
+            # Keep active approach polling (60s) during MORNING_TRACKING/MORNING_PROMPT in commute hours
+            # so heavily delayed trains (diff_to_step_out > 60) or late-running departures never hit 15m blind gaps.
+            if state == STATE_MORNING_TRACKING or ("06:45" <= current_time < "10:00"):
+                return POLL_TIER_APPROACH
             elif 20 < diff_to_step_out <= 60 or 0 <= diff_to_dep <= 60:
                 return POLL_TIER_APPROACH   # 60s in approach
             return POLL_TIER_STANDBY
 
         if "EVENING" in state:
-            # Check proximity to 18:30 - 22:00 milestone window
-            if "18:30" <= current_time <= "22:00":
+            if state == STATE_EVENING_PROMPT and self.store.state_data.get("evening_prompt_sent") and current_time < "15:10":
+                return 180
+            ev_train = self.store.state_data.get("evening_train", "16232")
+            ev_leave = self.store.state_data.get("evening_leave_desk_time") or {
+                "66585": "15:23",
+                "16211": "16:16",
+                "66583": "18:35",
+                "16232": "19:10",
+                "16527": "20:20",
+                "16236": "21:25",
+            }.get(ev_train, "19:10")
+            diff_to_leave = rail_tracker.minutes_difference(current_time, ev_leave)
+            if (-35 <= diff_to_leave <= 20) or ("18:30" <= current_time <= "22:00"):
                 return POLL_TIER_CRITICAL
             return POLL_TIER_APPROACH
 
