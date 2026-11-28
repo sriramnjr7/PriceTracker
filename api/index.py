@@ -1948,7 +1948,11 @@ async def api_rail_action(request: Request):
             state = store.state_data.get("state", "")
             now_time = get_ist_now().strftime("%H:%M")
             sched = rail_tracker.CORRIDOR_SCHEDULES.get(train_no, {}) if rail_tracker else {}
-            is_evening = (
+            is_morning_train = (
+                sched.get("direction") == "MORNING"
+                or train_no in ("66596", "66584", "06278", "16212")
+            )
+            is_evening = (not is_morning_train) and (
                 sched.get("direction") == "EVENING"
                 or train_no in ("66585", "16211", "66583", "16232", "16527", "16236")
                 or "EVENING" in state

@@ -2642,10 +2642,10 @@ def test_resilient_supabase_sync_pgrst204_fallback_daemon(tmp_path, guard_supaba
     assert calls[1]["state"] == rail_daemon.STATE_MORNING_TRACKING
 
 
-def test_resilient_supabase_sync_pgrst204_fallback_api():
+def test_resilient_supabase_sync_pgrst204_fallback_api(guard_supabase_sync):
     """Verify api.index._sync_to_supabase retries without alerts_enabled on HTTP 400 PGRST204."""
     import httpx
-    from api.index import _sync_to_supabase
+    _sync_to_supabase = guard_supabase_sync._original_api
 
     state_payload = {
         "date": "2026-11-16",

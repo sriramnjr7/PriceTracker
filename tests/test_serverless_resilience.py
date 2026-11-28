@@ -147,13 +147,16 @@ def test_rail_action_invalid_payloads_return_400(client):
 
 
 def test_rail_action_valid_actions(client):
-    """Valid commute actions transition state and return 200 OK."""
+    """Valid commute actions transition state and return 200 OK without polluting evening_train with morning trains."""
     for action in ["wfh", "bike", "select_train", "reached", "reset"]:
         resp = client.post("/api/rail/action", json={"action": action, "train_no": "66596"})
         assert resp.status_code == 200
         data = resp.json()
         assert data["status"] == "ok"
         assert "state" in data
+        if action == "select_train":
+            assert data["state"]["morning_train"] == "66596"
+            assert data["state"].get("evening_train") != "66596"
 
 
 def test_rail_history_invalid_query_param(client):

@@ -9,10 +9,11 @@ Guarantees 100% network isolation for tests:
 import os
 import tempfile
 from datetime import datetime
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 import rail_daemon
 import rail_tracker
+import api.index as api_index
 
 
 DEFAULT_TEST_WEEKDAY_IST = datetime(2026, 11, 16, 8, 0, 0, tzinfo=rail_daemon.IST_TZ)
@@ -21,7 +22,8 @@ DEFAULT_TEST_WEEKDAY_IST = datetime(2026, 11, 16, 8, 0, 0, tzinfo=rail_daemon.IS
 @pytest.fixture(autouse=True)
 def default_weekday_ist():
     """Autouse fixture ensuring tests run on a weekday (Monday) by default unless specifically overridden."""
-    with patch("rail_daemon.get_ist_now", return_value=DEFAULT_TEST_WEEKDAY_IST):
+    with patch("rail_daemon.get_ist_now", return_value=DEFAULT_TEST_WEEKDAY_IST), \
+         patch.object(api_index, "get_ist_now", return_value=DEFAULT_TEST_WEEKDAY_IST):
         yield
 
 
@@ -41,13 +43,29 @@ def reset_watchdog():
 
 
 _ORIGINAL_SYNC_TO_SUPABASE = rail_daemon.CommuteStateStore._sync_to_supabase
+_ORIGINAL_API_SYNC_TO_SUPABASE = api_index._sync_to_supabase
+_ORIGINAL_API_FETCH_STATE = api_index._fetch_supabase_commute_state
+_REAL_HTTPX_ASYNC_CLIENT = api_index.httpx.AsyncClient
+_REAL_HTTPX_ASYNC_GET = api_index.httpx.AsyncClient.get
 
 
 @pytest.fixture(autouse=True)
 def guard_supabase_sync():
-    """Autouse fixture that prevents tests from mutating live Supabase database."""
-    with patch.object(rail_daemon.CommuteStateStore, "_sync_to_supabase", return_value=None) as mock_sync:
+    """Autouse fixture that prevents tests from hitting or mutating live Supabase database."""
+    async def _isolated_api_fetch(*args, **kwargs):
+        if (
+            api_index.httpx.AsyncClient is not _REAL_HTTPX_ASYNC_CLIENT
+            or api_index.httpx.AsyncClient.get is not _REAL_HTTPX_ASYNC_GET
+        ):
+            return await _ORIGINAL_API_FETCH_STATE(*args, **kwargs)
+        return None
+
+    with patch.object(rail_daemon.CommuteStateStore, "_sync_to_supabase", return_value=None) as mock_sync, \
+         patch.object(api_index, "_sync_to_supabase", new=AsyncMock(return_value=True)), \
+         patch.object(api_index, "_fetch_supabase_commute_state", new=_isolated_api_fetch):
         mock_sync._original = _ORIGINAL_SYNC_TO_SUPABASE
+        mock_sync._original_api = _ORIGINAL_API_SYNC_TO_SUPABASE
+        mock_sync._original_fetch = _ORIGINAL_API_FETCH_STATE
         yield mock_sync
 
 
