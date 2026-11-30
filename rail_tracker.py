@@ -1868,9 +1868,11 @@ def check_morning_milestone_trigger(train_no: str, status_dict: dict, reference_
             }
 
     elif t_no == MORNING_TRAIN_MEMU:  # 66596
-        # When 66596 is on time (dep 08:25), scheduled step out is 08:15 AM
-        # Early rake arrival at Hosur (e.g. 07:35 AM) must NOT trigger premature step out
-        if reference_time and reference_time < "08:10":
+        # When 66596 is on time (dep 08:25), scheduled step out is 08:15 AM.
+        # Early rake arrival or pre-departure origin state at Hosur must NOT trigger premature step-out,
+        # especially when 66596 has turnaround/propagation delay.
+        target_step_out = add_minutes_to_time("08:15", max(0, delay))
+        if reference_time and (reference_time < "08:12" or minutes_difference(reference_time, target_step_out) > 2):
             return None
 
         if hsra_stn and (hsra_stn.get("has_arrived") or curr_stn == STN_HOSUR):

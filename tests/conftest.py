@@ -43,10 +43,12 @@ def reset_watchdog():
 
 
 _ORIGINAL_SYNC_TO_SUPABASE = rail_daemon.CommuteStateStore._sync_to_supabase
+_ORIGINAL_SYNC_FROM_SUPABASE = rail_daemon.CommuteStateStore.sync_from_supabase
 _ORIGINAL_API_SYNC_TO_SUPABASE = api_index._sync_to_supabase
 _ORIGINAL_API_FETCH_STATE = api_index._fetch_supabase_commute_state
 _REAL_HTTPX_ASYNC_CLIENT = api_index.httpx.AsyncClient
 _REAL_HTTPX_ASYNC_GET = api_index.httpx.AsyncClient.get
+_REAL_URLLIB_OPEN = rail_daemon.urllib.request.urlopen
 
 
 @pytest.fixture(autouse=True)
@@ -60,10 +62,17 @@ def guard_supabase_sync():
             return await _ORIGINAL_API_FETCH_STATE(*args, **kwargs)
         return None
 
+    def _isolated_sync_from_supabase(self):
+        if rail_daemon.urllib.request.urlopen is not _REAL_URLLIB_OPEN:
+            return _ORIGINAL_SYNC_FROM_SUPABASE(self)
+        return False
+
     with patch.object(rail_daemon.CommuteStateStore, "_sync_to_supabase", return_value=None) as mock_sync, \
+         patch.object(rail_daemon.CommuteStateStore, "sync_from_supabase", _isolated_sync_from_supabase), \
          patch.object(api_index, "_sync_to_supabase", new=AsyncMock(return_value=True)), \
          patch.object(api_index, "_fetch_supabase_commute_state", new=_isolated_api_fetch):
         mock_sync._original = _ORIGINAL_SYNC_TO_SUPABASE
+        mock_sync._original_sync_from = _ORIGINAL_SYNC_FROM_SUPABASE
         mock_sync._original_api = _ORIGINAL_API_SYNC_TO_SUPABASE
         mock_sync._original_fetch = _ORIGINAL_API_FETCH_STATE
         yield mock_sync

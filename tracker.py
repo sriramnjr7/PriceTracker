@@ -65,7 +65,9 @@ class Tracker:
                     logger.warning("Error checking product %s: %s", getattr(p, "id", "?"), err_msg)
                     try:
                         if hasattr(self.db, "update_last_checked"):
-                            await self.db.update_last_checked(getattr(p, "id"))
+                            res = self.db.update_last_checked(getattr(p, "id"))
+                            if asyncio.iscoroutine(res):
+                                await asyncio.wait_for(res, timeout=10.0)
                     except Exception:
                         pass
                     return False
@@ -123,7 +125,9 @@ class Tracker:
             logger.warning("Skipping product %s: %s", product.id, err_msg)
             try:
                 if hasattr(self.db, "update_last_checked"):
-                    await self.db.update_last_checked(product.id)
+                    res = self.db.update_last_checked(product.id)
+                    if asyncio.iscoroutine(res):
+                        await asyncio.wait_for(res, timeout=10.0)
             except Exception:
                 pass
             return False
@@ -131,10 +135,19 @@ class Tracker:
         if result.price is None or not result.in_stock:
             # Item is unlisted / out of stock / 404
             title_to_set = result.title or None
-            # Only hit DB if it flipped from in-stock to out-of-stock (saves Supabase Disk IO!)
+            # Update price on stock flip, or refresh last_checked every 30 mins so OOS timestamps stay live
             if product.current_price is not None:
                 await self.db.update_price(product.id, None, title=title_to_set)
                 product.current_price = None
+                product.last_checked = datetime.now(timezone.utc)
+            elif self._needs_db_sync(product) and hasattr(self.db, "update_last_checked"):
+                try:
+                    res = self.db.update_last_checked(product.id)
+                    if asyncio.iscoroutine(res):
+                        await asyncio.wait_for(res, timeout=10.0)
+                    product.last_checked = datetime.now(timezone.utc)
+                except Exception:
+                    pass
             return False
 
         # 1. Variant specification consistency guard (e.g. 1 TB SSD vs 250 GB pill)

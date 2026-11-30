@@ -43,8 +43,13 @@ async def deal_radar_loop(radar: StealRadar, interval_seconds: int = 90):
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         print(f"\n[{now_str}] ⚡ Starting Universal Deals & SuperCoins Scan #{cycle_count} (Casio, Watches, Beauty, Perfumes)...")
         try:
-            alerts = await radar.scan_all(only_platforms=["casio", "flipkart", "myntra"])
+            alerts = await asyncio.wait_for(
+                radar.scan_all(only_platforms=["casio", "flipkart", "myntra"]),
+                timeout=180.0,
+            )
             print(f"[{now_str}] ✅ Universal Deals Scan #{cycle_count} completed. ({alerts} alert(s) dispatched)")
+        except asyncio.TimeoutError:
+            logger.warning("Deal radar scan #%s timed out after 180s; resuming next cycle.", cycle_count)
         except Exception as exc:
             logger.error("Error during deal radar scan #%s: %s", cycle_count, exc)
 
@@ -64,8 +69,10 @@ async def manual_tracker_loop(tracker: Tracker, interval_seconds: int = 120):
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         print(f"\n[{now_str}] 📋 Checking Manual Telegram Tracked Products Cycle #{cycle_count}...")
         try:
-            tracked_alerts = await tracker.run_once()
+            tracked_alerts = await asyncio.wait_for(tracker.run_once(), timeout=180.0)
             print(f"[{now_str}] ✅ Manual Track Cycle #{cycle_count} completed. ({tracked_alerts} custom alert(s))")
+        except asyncio.TimeoutError:
+            logger.warning("Manual tracker cycle #%s timed out after 180s; continuing next cycle.", cycle_count)
         except Exception as exc:
             logger.error("Error during manual tracker cycle #%s: %s", cycle_count, exc)
 

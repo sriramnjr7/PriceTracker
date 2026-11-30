@@ -14,6 +14,7 @@ def mock_db():
     db = MagicMock(spec=Database)
     db.get_products = AsyncMock()
     db.update_price = AsyncMock()
+    db.update_last_checked = AsyncMock()
     db.set_last_notified = AsyncMock()
     db.is_deal_recently_notified = AsyncMock(return_value=False)
     db.log_deal_alert = AsyncMock()
@@ -221,4 +222,55 @@ async def test_check_flipkart_casio_deals(mock_db, mock_notifier):
         assert args[1] == 3999.0
         assert "Best: Casio G-Shock GA-2100" in kwargs["title"]
         mock_notifier.send_message.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_check_product_oos_refreshes_stale_last_checked(mock_db, mock_notifier):
+    """Out-of-stock products refresh last_checked when >= 30 mins old, keeping dashboard fresh."""
+    from datetime import datetime, timedelta, timezone
+
+    stale_ts = (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat()
+    fresh_ts = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+
+    stale_oos = Product(
+        id=130,
+        url="https://www.amazon.in/dp/B091111111",
+        platform="amazon",
+        title="OnePlus Bullets Z2",
+        initial_price=1800.0,
+        current_price=None,
+        target_price=800.0,
+        percentage_drop_target=None,
+        last_checked=stale_ts,
+        is_active=True,
+        last_notified_price=None,
+    )
+    fresh_oos = Product(
+        id=131,
+        url="https://www.amazon.in/dp/B092222222",
+        platform="amazon",
+        title="OnePlus Buds",
+        initial_price=2000.0,
+        current_price=None,
+        target_price=1000.0,
+        percentage_drop_target=None,
+        last_checked=fresh_ts,
+        is_active=True,
+        last_notified_price=None,
+    )
+
+    mock_scraper = MagicMock()
+    mock_scraper.scrape = AsyncMock(
+        return_value=ScrapeResult(title="OnePlus", price=None, in_stock=False, platform="amazon", url="https://amazon.in")
+    )
+
+    tracker = Tracker(mock_db, mock_notifier)
+    with patch("tracker.get_scraper", return_value=mock_scraper):
+        await tracker.check_product(stale_oos)
+        mock_db.update_last_checked.assert_awaited_once_with(130)
+
+        mock_db.update_last_checked.reset_mock()
+        await tracker.check_product(fresh_oos)
+        mock_db.update_last_checked.assert_not_called()
+
 

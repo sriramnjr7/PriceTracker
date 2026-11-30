@@ -765,8 +765,8 @@ class RailDaemon:
             self.store.transition_state(STATE_WEEKEND_REST, "Weekend rest mode active")
             return
 
-        # Strict time-of-day guard for morning tracking: strictly between 07:00 and 09:40 AM IST
-        if current_time >= "09:40" or current_time < "07:00":
+        # Strict time-of-day guard for morning tracking: allow from 06:45 AM prompt open through 09:40 AM IST
+        if current_time >= "09:40" or current_time < "06:45":
             logger.warning("Morning tracking invoked outside morning hours (%s); auto-completing to midday standby", current_time)
             self.store.state_data["morning_completed"] = True
             self.store.transition_state(STATE_MIDDAY_STANDBY, "Auto-transition: morning window closed")
@@ -796,8 +796,16 @@ class RailDaemon:
         # Sriram's physical milestone rule: When Train 16212 or 66584 reaches / clears Kelamangalam (KMLM),
         # or incoming rake 66595 reaches Hosur, trigger immediate STEP OUT NOW notification!
         if not self.store.state_data.get("morning_stepped_out"):
-            active_status = scan.get("statuses", {}).get(active_train) or rail_tracker.get_live_train_status(active_train)
-            milestone = rail_tracker.check_morning_milestone_trigger(active_train, active_status, reference_time=current_time)
+            should_check_milestone = True
+            if active_train == rail_tracker.MORNING_TRAIN_MEMU and rail_tracker.minutes_difference(current_time, step_out_time) > 2:
+                should_check_milestone = False
+            if should_check_milestone:
+                active_status = scan.get("statuses", {}).get(active_train) or rail_tracker.get_live_train_status(active_train)
+                eff_status = dict(active_status or {})
+                eff_status["delay_minutes"] = max(int(eff_status.get("delay_minutes") or 0), int(current_delay or 0))
+                milestone = rail_tracker.check_morning_milestone_trigger(active_train, eff_status, reference_time=current_time)
+            else:
+                milestone = None
             if milestone and milestone.get("triggered"):
                 if self.store.state_data.get("alerts_enabled", True):
                     self.bot.send_message(milestone["message"], reply_markup=self.get_stepped_out_keyboard())

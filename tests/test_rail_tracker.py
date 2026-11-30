@@ -3588,6 +3588,47 @@ def test_morning_stepped_out_sends_platform_delay_update(tmp_path):
         assert "New Step-Out Time" not in sent
 
 
+def test_morning_tracking_allowed_after_0645_prompt(tmp_path):
+    """Selecting a train right after the 06:45 AM prompt (e.g. 06:49 IST) must keep MORNING_TRACKING active."""
+    store = rail_daemon.CommuteStateStore(file_path=str(tmp_path / "morning_0649.json"))
+    store.state_data["date"] = "2026-11-30"
+    store.state_data["state"] = rail_daemon.STATE_MORNING_TRACKING
+    store.state_data["morning_train"] = "16212"
+    store.state_data["morning_completed"] = False
+
+    daemon = rail_daemon.RailDaemon(store=store)
+    daemon.bot.send_message = MagicMock()
+    daemon.store._sync_to_supabase = MagicMock()
+
+    early_dt = datetime(2026, 11, 30, 6, 49, 0, tzinfo=rail_daemon.IST_TZ)
+    scan_mock = {
+        "options": [
+            {
+                "train_no": "16212",
+                "train_name": "Salem - Yesvantpur Express",
+                "projected_departure": "08:49",
+                "step_out_time": "08:39",
+                "dest_eta": "09:36",
+                "desk_eta": "10:06",
+                "delay_mins": 29,
+                "status": "VIABLE",
+                "current_location": "MARANDAHALLI (MZU)",
+            }
+        ],
+        "recommended_train": {"train_no": "16212", "train_name": "Salem - Yesvantpur Express", "status": "VIABLE"},
+        "rake_turnaround": {"incoming_rake_train": "66595", "rake_current_station": "BNC", "rake_current_station_name": "BENGALURU CANT", "rake_delay_mins": 0},
+        "statuses": {"16212": {"train_no": "16212", "stations": []}},
+    }
+
+    with patch("rail_tracker.scan_morning_commute_options", return_value=scan_mock):
+        daemon.handle_morning_tracking("06:49", now=early_dt)
+        assert daemon.store.state_data["state"] == rail_daemon.STATE_MORNING_TRACKING
+        assert daemon.store.state_data["morning_completed"] is False
+        assert daemon.store.state_data["morning_projected_dep"] == "08:49"
+        assert daemon.store.state_data["morning_step_out_time"] == "08:39"
+
+
+
 
 
 
