@@ -313,5 +313,18 @@ async def test_run_once_skips_last_checked_spam_on_fresh_timeout_or_enomem(mock_
     assert _is_shippable_log_line('2026-11-30 [INFO] httpx: HTTP Request: GET https://x "HTTP/1.1 200 OK"', "httpx") is False
     assert _is_shippable_log_line('2026-11-30 [INFO] httpx: HTTP Request: GET https://x "HTTP/1.1 429 Too Many Requests"', "httpx") is True
 
+    # 4. Stale log prune formats UTC cutoff with Z (no '+' that PostgREST turns into space)
+    from run_247_radar import _prune_stale_daemon_logs
+
+    delete_mock = AsyncMock(return_value=MagicMock(status_code=204, text=""))
+    client_ctx = MagicMock()
+    client_ctx.__aenter__ = AsyncMock(return_value=MagicMock(delete=delete_mock))
+    client_ctx.__aexit__ = AsyncMock(return_value=False)
+    with patch("run_247_radar.httpx.AsyncClient", return_value=client_ctx):
+        await _prune_stale_daemon_logs("https://example.supabase.co", {"apikey": "k"})
+    prune_url = delete_mock.call_args[0][0]
+    assert "+" not in prune_url
+    assert prune_url.endswith("Z")
+
 
 

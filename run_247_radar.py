@@ -117,13 +117,16 @@ def _get_supabase_rest_creds() -> tuple[str, dict[str, str]] | tuple[None, None]
 
 async def _prune_stale_daemon_logs(supabase_url: str, headers: dict[str, str]) -> None:
     """Delete cloud daemon/VIP logs older than 24 hours to prevent custom_radar_rules bloat."""
-    cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+    # Use trailing Z rather than +00:00 because unencoded '+' is decoded as space by PostgREST.
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
-            await client.delete(
+            resp = await client.delete(
                 f"{supabase_url}/rest/v1/custom_radar_rules?name=in.(DAEMON_LOG,VIP_LOG)&created_at=lt.{cutoff}",
                 headers=headers,
             )
+            if resp.status_code >= 400:
+                logger.warning("Stale log prune returned HTTP %s: %s", resp.status_code, resp.text[:160])
     except Exception as prune_exc:
         logger.debug("Stale log prune note: %s", prune_exc)
 
