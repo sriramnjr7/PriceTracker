@@ -514,6 +514,30 @@ async def test_casio_rate_limit_and_radar_catalog_deduplication():
         assert mock_cat.await_count == 1
 
 
+@pytest.mark.asyncio
+async def test_browser_session_lock_reaps_on_cancel_and_js_fetch_skips_playwright_after_stealth_block():
+    """Verify browser_session_lock reaps drivers on cancellation and _js_fetch skips Playwright on challenge."""
+    from scrapers import get_scraper
+    from scrapers.base import browser_session_lock
+
+    with patch("scrapers.base.cleanup_orphan_browser_drivers", return_value=1) as mock_reap:
+        with pytest.raises(RuntimeError, match="aborted"):
+            async with browser_session_lock():
+                raise RuntimeError("aborted")
+        mock_reap.assert_called_once_with(force=True)
+
+    scraper = get_scraper("amazon")
+    stub_html = '<html class="a-no-js" lang="en-us"><head><title dir="ltr">Amazon.in</title></head><body></body></html>' + (" " * 5500)
+    mock_stealth_resp = MagicMock(status=200, html_content=stub_html, body=stub_html.encode())
+    with patch("scrapling.StealthyFetcher.async_fetch", AsyncMock(return_value=mock_stealth_resp)), \
+         patch("playwright.async_api.async_playwright") as mock_pw, \
+         patch("scrapers.base.cleanup_orphan_browser_drivers", return_value=0) as mock_reap:
+        html = await scraper._js_fetch("https://www.amazon.in/dp/B0F7R82LHJ")
+        assert html is None
+        mock_pw.assert_not_called()
+        mock_reap.assert_called_once_with(force=True)
+
+
 
 
 

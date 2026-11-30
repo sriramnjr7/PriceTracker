@@ -16,7 +16,7 @@ from urllib.parse import quote_plus
 from bs4 import BeautifulSoup
 from playwright.async_api import async_playwright
 
-from .base import BaseScraper, ScrapeResult, get_browser_semaphore, launch_chromium
+from .base import BaseScraper, ScrapeResult, browser_session_lock, launch_chromium
 
 logger = logging.getLogger(__name__)
 
@@ -600,7 +600,7 @@ class FlipkartScraper(BaseScraper):
             logger.debug("[flipkart] Skipping Playwright fetch in CI/serverless environment")
             return None
 
-        async with get_browser_semaphore():
+        async with browser_session_lock():
             try:
                 from playwright.async_api import async_playwright
                 async with async_playwright() as p:
@@ -692,7 +692,7 @@ class FlipkartScraper(BaseScraper):
 
         if not cards and not (os.getenv("CI") or os.getenv("GITHUB_ACTIONS") or os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME")):
             try:
-                async with get_browser_semaphore():
+                async with browser_session_lock():
                     async with async_playwright() as p:
                         browser = await launch_chromium(p, headless=self.config.headless)
                         context = None

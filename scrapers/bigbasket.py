@@ -13,7 +13,7 @@ from urllib.parse import quote_plus
 from bs4 import BeautifulSoup
 from playwright.async_api import async_playwright
 
-from .base import BaseScraper, ScrapeResult, get_browser_semaphore, launch_chromium
+from .base import BaseScraper, ScrapeResult, browser_session_lock, launch_chromium
 
 logger = logging.getLogger(__name__)
 
@@ -86,7 +86,7 @@ class BigBasketScraper(BaseScraper):
         loc = self.config.get_location()
 
         try:
-            async with get_browser_semaphore():
+            async with browser_session_lock():
                 async with async_playwright() as p:
                     browser = await launch_chromium(p, headless=self.config.headless)
                     context = None

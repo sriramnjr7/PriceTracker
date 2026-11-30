@@ -34,6 +34,7 @@ import shutil
 import signal
 import weakref
 from abc import ABC
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Optional
 
@@ -85,19 +86,21 @@ async def launch_chromium(playwright, headless: bool = True):
     return await playwright.chromium.launch(headless=headless, args=args)
 
 
-def cleanup_orphan_browser_drivers() -> int:
-    """Reap leaked patchright/playwright node drivers when no browser fetch holds the semaphore."""
+def cleanup_orphan_browser_drivers(force: bool = False) -> int:
+    """Reap leaked patchright/playwright drivers and Chromium descendants of this process."""
     if os.name != "posix" or not os.path.isdir("/proc"):
         return 0
-    try:
-        sem = get_browser_semaphore()
-        if sem.locked():
-            return 0
-    except RuntimeError:
-        pass
+    if not force:
+        try:
+            sem = get_browser_semaphore()
+            if sem.locked():
+                return 0
+        except RuntimeError:
+            pass
 
     my_pid = os.getpid()
-    procs: dict[int, tuple[int, str]] = {}
+    my_uid = os.getuid() if hasattr(os, "getuid") else -1
+    procs: dict[int, tuple[int, int, str]] = {}
     try:
         for entry in os.scandir("/proc"):
             if not entry.name.isdigit():
@@ -106,6 +109,7 @@ def cleanup_orphan_browser_drivers() -> int:
             if pid == my_pid:
                 continue
             try:
+                uid = entry.stat().st_uid
                 with open(f"/proc/{pid}/stat", "r", encoding="utf-8", errors="ignore") as f:
                     stat_txt = f.read()
                 rparen = stat_txt.rfind(")")
@@ -114,7 +118,7 @@ def cleanup_orphan_browser_drivers() -> int:
                 ppid = int(stat_txt[rparen + 2 :].split()[1])
                 with open(f"/proc/{pid}/cmdline", "rb") as f:
                     cmd = f.read().replace(b"\x00", b" ").decode("utf-8", errors="ignore")
-                procs[pid] = (ppid, cmd)
+                procs[pid] = (ppid, uid, cmd)
             except (FileNotFoundError, ProcessLookupError, PermissionError, ValueError, IndexError):
                 continue
     except Exception:
@@ -125,11 +129,20 @@ def cleanup_orphan_browser_drivers() -> int:
         "playwright/driver/node",
         "chrome-headless-shell",
         "/chromium",
+        "ms-playwright/",
     )
     roots = [
         pid
-        for pid, (ppid, cmd) in procs.items()
-        if ppid == my_pid and any(tok in cmd for tok in driver_tokens)
+        for pid, (ppid, uid, cmd) in procs.items()
+        if (ppid == my_pid and any(tok in cmd for tok in driver_tokens))
+        or (
+            ppid == 1
+            and uid == my_uid
+            and (
+                "ms-playwright/" in cmd
+                or ("chrome_crashpad_handler" in cmd and "google-chrome-for-testing" in cmd)
+            )
+        )
     ]
     if not roots:
         return 0
@@ -137,7 +150,7 @@ def cleanup_orphan_browser_drivers() -> int:
     # Walk descendants so grandchild Chromium helpers are killed before their driver node,
     # preventing Chromium processes from being reparented to PID 1.
     children_by_ppid: dict[int, list[int]] = {}
-    for pid, (ppid, _) in procs.items():
+    for pid, (ppid, _, _) in procs.items():
         children_by_ppid.setdefault(ppid, []).append(pid)
 
     ordered_to_kill: list[int] = []
@@ -164,6 +177,17 @@ def cleanup_orphan_browser_drivers() -> int:
     if killed:
         logger.warning("Reaped %d orphaned browser/driver process(es) of PID %d", killed, my_pid)
     return killed
+
+
+@asynccontextmanager
+async def browser_session_lock():
+    """Serialize headless browser usage (1 at a time) and reap leaked drivers immediately on exit/cancel."""
+    sem = get_browser_semaphore()
+    async with sem:
+        try:
+            yield
+        finally:
+            cleanup_orphan_browser_drivers(force=True)
 
 USER_AGENTS = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
@@ -452,6 +476,8 @@ class BaseScraper(ABC):
                         "[%s] scrapling GET %s -> HTTP %s (len=%s, attempt %s/%s)",
                         self.platform, url, response.status, len(getattr(response, "body", b"") or b""), attempt + 1, retries,
                     )
+                    if self.platform == "amazon" and saw_bot_challenge:
+                        break
                 except Exception as exc:
                     logger.warning("[%s] scrapling fetch error: %s", self.platform, exc)
                 if attempt + 1 < retries:
@@ -508,7 +534,7 @@ class BaseScraper(ABC):
 
         js_timeout_ms = min(15000, int(self.config.request_timeout * 1000))
 
-        async with get_browser_semaphore():
+        async with browser_session_lock():
             # 1. Try Scrapling StealthyFetcher (1 attempt to prevent stacked Chromium OOM/leaks)
             try:
                 from scrapling import StealthyFetcher
@@ -525,7 +551,10 @@ class BaseScraper(ABC):
                             if hasattr(response, "body")
                             else ""
                         )
-                        if body_html and len(body_html) > 5000 and not self._is_bot_challenge(body_html, self.platform):
+                        if body_html and self._is_bot_challenge(body_html, self.platform):
+                            logger.warning("[%s] StealthyFetcher hit bot challenge; skipping Playwright fallback", self.platform)
+                            return None
+                        if body_html and len(body_html) > 5000:
                             return body_html
                 except Exception as exc:
                     logger.debug("[%s] scrapling stealth fetch error: %s", self.platform, exc)
