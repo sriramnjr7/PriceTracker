@@ -24,6 +24,7 @@ from config import settings
 from database import Database
 from notifier import Notifier
 from scrapers import ScrapeError, get_scraper
+from scrapers.base import cleanup_orphan_browser_drivers
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +36,7 @@ class Tracker:
         self.config = config
 
     async def run_once(self, products: Optional[list[Product]] = None, limit: Optional[int] = None) -> int:
-        """Check active products concurrently with rate-limiting (max 3 at a time)."""
+        """Check active products concurrently with bounded concurrency and zombie driver cleanup."""
         if products is None:
             products = await self.db.get_products(active_only=True)
         if not products:
@@ -54,27 +55,41 @@ class Tracker:
         if limit and limit > 0:
             products = products[:limit]
 
-        sem = asyncio.Semaphore(8)
+        sem = asyncio.Semaphore(4)
+        failed_count = 0
 
         async def _safe_check(p) -> bool:
+            nonlocal failed_count
             async with sem:
                 try:
-                    return await asyncio.wait_for(self.check_product(p), timeout=25.0)
+                    return await asyncio.wait_for(self.check_product(p), timeout=90.0)
                 except Exception as exc:
+                    failed_count += 1
                     err_msg = str(exc).strip() or repr(exc)
                     logger.warning("Error checking product %s: %s", getattr(p, "id", "?"), err_msg)
-                    try:
-                        if hasattr(self.db, "update_last_checked"):
-                            res = self.db.update_last_checked(getattr(p, "id"))
-                            if asyncio.iscoroutine(res):
-                                await asyncio.wait_for(res, timeout=10.0)
-                    except Exception:
-                        pass
+                    if not isinstance(exc, (MemoryError, BlockingIOError)) and self._needs_db_sync(p):
+                        try:
+                            if hasattr(self.db, "update_last_checked"):
+                                res = self.db.update_last_checked(getattr(p, "id"))
+                                if asyncio.iscoroutine(res):
+                                    await asyncio.wait_for(res, timeout=10.0)
+                        except Exception:
+                            pass
                     return False
 
-        tasks = [_safe_check(p) for p in products]
-        results = await asyncio.gather(*tasks, return_exceptions=False)
-        return sum(1 for r in results if r)
+        try:
+            tasks = [_safe_check(p) for p in products]
+            results = await asyncio.gather(*tasks, return_exceptions=False)
+            alerts = sum(1 for r in results if r)
+            if failed_count >= max(5, len(products) // 2):
+                logger.error(
+                    "Sweep health degraded: %d/%d product checks failed/timed out.",
+                    failed_count,
+                    len(products),
+                )
+            return alerts
+        finally:
+            cleanup_orphan_browser_drivers()
 
     async def check_product(self, product) -> bool:
         """Scrape + persist one product or collection; send an alert if triggered."""
@@ -123,13 +138,14 @@ class Tracker:
         except (ScrapeError, ValueError, Exception) as exc:
             err_msg = str(exc).strip() or repr(exc)
             logger.warning("Skipping product %s: %s", product.id, err_msg)
-            try:
-                if hasattr(self.db, "update_last_checked"):
-                    res = self.db.update_last_checked(product.id)
-                    if asyncio.iscoroutine(res):
-                        await asyncio.wait_for(res, timeout=10.0)
-            except Exception:
-                pass
+            if not isinstance(exc, (MemoryError, BlockingIOError)) and self._needs_db_sync(product):
+                try:
+                    if hasattr(self.db, "update_last_checked"):
+                        res = self.db.update_last_checked(product.id)
+                        if asyncio.iscoroutine(res):
+                            await asyncio.wait_for(res, timeout=10.0)
+                except Exception:
+                    pass
             return False
 
         if result.price is None or not result.in_stock:

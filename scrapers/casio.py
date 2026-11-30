@@ -11,6 +11,8 @@ import logging
 import os
 import random
 import re
+import time
+import weakref
 from typing import Any, List, Optional
 from urllib.parse import urlparse
 
@@ -126,52 +128,91 @@ class CasioScraper(BaseScraper):
         return super()._extract_price(container)
 
     _auth_client: Optional[httpx.AsyncClient] = None
+    _loop_auth_clients: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]" = weakref.WeakKeyDictionary()
+    _loop_auth_locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = weakref.WeakKeyDictionary()
+    _rate_limited_until: float = 0.0
+
+    @classmethod
+    def is_rate_limited(cls) -> bool:
+        return time.monotonic() < cls._rate_limited_until
+
+    @classmethod
+    def mark_rate_limited(cls, retry_after_seconds: int = 120) -> None:
+        cooldown = min(300, max(30, int(retry_after_seconds)))
+        cls._rate_limited_until = max(cls._rate_limited_until, time.monotonic() + cooldown)
+
+    @classmethod
+    def _get_auth_lock(cls) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        lock = cls._loop_auth_locks.get(loop)
+        if lock is None:
+            lock = asyncio.Lock()
+            cls._loop_auth_locks[loop] = lock
+        return lock
 
     async def _get_authenticated_client(self) -> httpx.AsyncClient:
-        """Maintain a persistent authenticated customer session on casiostore.bhawar.com to unlock member discounts."""
+        """Maintain one shared authenticated session per event loop on casiostore.bhawar.com."""
         if self._auth_client is not None and not self._auth_client.is_closed:
             return self._auth_client
 
-        email = getattr(self.config, "casio_bhawar_email", "") or os.getenv("CASIO_BHAWAR_EMAIL", "")
-        password = getattr(self.config, "casio_bhawar_password", "") or os.getenv("CASIO_BHAWAR_PASSWORD", "")
+        loop = asyncio.get_running_loop()
+        shared = self._loop_auth_clients.get(loop)
+        if shared is not None and not shared.is_closed:
+            self._auth_client = shared
+            return shared
 
-        headers = {
-            "User-Agent": self._random_user_agent(),
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Accept-Language": "en-IN,en;q=0.9",
-        }
-        client = httpx.AsyncClient(
-            follow_redirects=True, timeout=self.config.request_timeout, headers=headers
-        )
+        async with self._get_auth_lock():
+            shared = self._loop_auth_clients.get(loop)
+            if shared is not None and not shared.is_closed:
+                self._auth_client = shared
+                return shared
 
-        if email and password:
-            try:
-                r_login = await client.get("https://casiostore.bhawar.com/account/login")
-                post_data = {
-                    "form_type": "customer_login",
-                    "utf8": "✓",
-                    "customer[email]": email,
-                    "customer[password]": password,
-                }
-                soup = BeautifulSoup(r_login.text, "html.parser")
-                form = soup.select_one("form[action*='/account/login']")
-                if form:
-                    for hidden in form.select("input[type='hidden']"):
-                        name = hidden.get("name")
-                        val = hidden.get("value", "")
-                        if name:
-                            post_data[name] = val
+            email = getattr(self.config, "casio_bhawar_email", "") or os.getenv("CASIO_BHAWAR_EMAIL", "")
+            password = getattr(self.config, "casio_bhawar_password", "") or os.getenv("CASIO_BHAWAR_PASSWORD", "")
 
-                r_post = await client.post("https://casiostore.bhawar.com/account/login", data=post_data)
-                if "/account" in str(r_post.url) or "logout" in r_post.text.lower():
-                    logger.info("[casio] Persistent member session active for %s", email)
-                else:
-                    logger.warning("[casio] Member login returned status %s (%s)", r_post.status_code, r_post.url)
-            except Exception as exc:
-                logger.warning("[casio] Member authentication error: %s", exc)
+            headers = {
+                "User-Agent": self._random_user_agent(),
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Language": "en-IN,en;q=0.9",
+            }
+            client = httpx.AsyncClient(
+                follow_redirects=True, timeout=self.config.request_timeout, headers=headers
+            )
 
-        self._auth_client = client
-        return self._auth_client
+            if email and password and not self.is_rate_limited():
+                try:
+                    r_login = await client.get("https://casiostore.bhawar.com/account/login")
+                    if r_login.status_code == 429:
+                        self.mark_rate_limited(int(r_login.headers.get("Retry-After", "120")))
+                    else:
+                        post_data = {
+                            "form_type": "customer_login",
+                            "utf8": "✓",
+                            "customer[email]": email,
+                            "customer[password]": password,
+                        }
+                        soup = BeautifulSoup(r_login.text, "html.parser")
+                        form = soup.select_one("form[action*='/account/login']")
+                        if form:
+                            for hidden in form.select("input[type='hidden']"):
+                                name = hidden.get("name")
+                                val = hidden.get("value", "")
+                                if name:
+                                    post_data[name] = val
+
+                        r_post = await client.post("https://casiostore.bhawar.com/account/login", data=post_data)
+                        if r_post.status_code == 429:
+                            self.mark_rate_limited(int(r_post.headers.get("Retry-After", "120")))
+                        elif "/account" in str(r_post.url) or "logout" in r_post.text.lower():
+                            logger.info("[casio] Persistent member session active for %s", email)
+                        else:
+                            logger.warning("[casio] Member login returned status %s (%s)", r_post.status_code, r_post.url)
+                except Exception as exc:
+                    logger.warning("[casio] Member authentication error: %s", exc)
+
+            self._auth_client = client
+            self._loop_auth_clients[loop] = client
+            return self._auth_client
 
     async def close(self) -> None:
         """Close authenticated client if open."""
@@ -186,25 +227,29 @@ class CasioScraper(BaseScraper):
         headers: Optional[dict[str, str]] = None,
         max_retries: int = 3,
     ) -> Optional[httpx.Response]:
-        """Safely fetch a URL with automatic HTTP 429 rate limit backoff and retry handling."""
+        """Safely fetch a URL, backing off globally on HTTP 429 instead of blocking loops."""
+        if self.is_rate_limited():
+            return None
         for attempt in range(max_retries):
             try:
                 r = await client.get(url, headers=headers)
                 if r.status_code == 429:
-                    retry_after = int(r.headers.get("Retry-After", "5"))
+                    try:
+                        retry_after = int(r.headers.get("Retry-After", "60"))
+                    except ValueError:
+                        retry_after = 60
+                    self.mark_rate_limited(retry_after)
                     logger.warning(
-                        "[casio] 429 Too Many Requests on %s. Backing off %ds (attempt %d/%d)...",
+                        "[casio] 429 Too Many Requests on %s. Engaging %ds global cooldown.",
                         url,
-                        retry_after,
-                        attempt + 1,
-                        max_retries,
+                        min(300, max(30, retry_after)),
                     )
-                    await asyncio.sleep(retry_after + random.uniform(0.5, 1.5))
-                    continue
+                    return None
                 return r
             except Exception as exc:
                 logger.debug("[casio] request error on %s: %s", url, exc)
-                await asyncio.sleep(1.0)
+                if attempt + 1 < max_retries:
+                    await asyncio.sleep(1.0)
         return None
 
     async def scrape(self, url: str) -> ScrapeResult:
@@ -225,11 +270,28 @@ class CasioScraper(BaseScraper):
         handle = handle_match.group(1) if handle_match else "casio-watch"
         fallback_title = handle.replace("-", " ").title()
 
+        if self.is_rate_limited():
+            return ScrapeResult(
+                title=fallback_title,
+                price=None,
+                in_stock=False,
+                platform=self.platform,
+                url=url,
+            )
+
         client = await self._get_authenticated_client()
 
         for attempt in range(self.config.retries):
             try:
                 response = await client.get(url)
+                if response.status_code == 429:
+                    try:
+                        retry_after = int(response.headers.get("Retry-After", "60"))
+                    except ValueError:
+                        retry_after = 60
+                    self.mark_rate_limited(retry_after)
+                    logger.warning("[casio] 429 Too Many Requests on %s; entering %ds cooldown", url, min(300, max(30, retry_after)))
+                    break
 
                 final_path = urlparse(str(response.url)).path.lower()
                 # If redirected to homepage or 404, product is not listed / out of stock
@@ -283,7 +345,8 @@ class CasioScraper(BaseScraper):
 
             except Exception as exc:
                 logger.warning("[casio] fetch attempt %s failed: %s", attempt + 1, exc)
-            await self._polite_delay(backoff=attempt + 1)
+            if attempt + 1 < self.config.retries:
+                await self._polite_delay(backoff=attempt + 1)
 
         # If all retries fail, return unlisted/unavailable state
         return ScrapeResult(
@@ -443,6 +506,8 @@ class CasioScraper(BaseScraper):
 
     async def scan_catalog_deals(self, min_discount: float = 0.0) -> List[dict[str, Any]]:
         """Sweep all pages of the Bhawar catalog plus silent-sale/promotional collections."""
+        if self.is_rate_limited():
+            return []
         deals_map: dict[str, dict[str, Any]] = {}
         headers = {"User-Agent": self._random_user_agent()}
 
@@ -544,6 +609,8 @@ class CasioScraper(BaseScraper):
                 return None
 
             for hub in silent_hubs:
+                if self.is_rate_limited():
+                    return list(deals_map.values())
                 try:
                     r = await self._safe_get(
                         client,
@@ -572,6 +639,8 @@ class CasioScraper(BaseScraper):
                 "casio",
             ]
             for hub in promo_hubs:
+                if self.is_rate_limited():
+                    return list(deals_map.values())
                 try:
                     r = await self._safe_get(
                         client,
@@ -625,6 +694,8 @@ class CasioScraper(BaseScraper):
             page = 1
             max_pages = 8
             while page <= max_pages:
+                if self.is_rate_limited():
+                    return list(deals_map.values())
                 try:
                     r = await self._safe_get(
                         client,
@@ -687,6 +758,8 @@ class CasioScraper(BaseScraper):
         self, collection_handle: str = "g-shock", min_discount: float = 0.0
     ) -> List[dict[str, Any]]:
         """Fetch all products in a collection via paginated JSON with automatic 429 backoff."""
+        if self.is_rate_limited():
+            return []
         c_low = collection_handle.lower()
         deals_map: dict[str, dict[str, Any]] = {}
         headers = {

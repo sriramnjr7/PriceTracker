@@ -9,7 +9,7 @@ import logging
 import os
 import re
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import httpx
 
 workspace_dir = os.path.dirname(os.path.abspath(__file__))
@@ -21,6 +21,8 @@ if hasattr(sys.stdout, "reconfigure"):
 
 from config import settings
 from radar import StealRadar
+from scrapers.base import cleanup_orphan_browser_drivers
+from scrapers.casio import CasioScraper
 from telegram_bot import TelegramAssistant
 from tracker import Tracker
 
@@ -32,10 +34,12 @@ logging.basicConfig(
         logging.FileHandler("radar_daemon.log", encoding="utf-8"),
     ],
 )
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 logger = logging.getLogger("radar_daemon")
 
 
-async def deal_radar_loop(radar: StealRadar, interval_seconds: int = 90):
+async def deal_radar_loop(radar: StealRadar, interval_seconds: int = 180):
     """Dedicated deal radar loop for Casio Bhawar, Flipkart Watches, Beauty, Perfumes & SuperCoins (70%+ OFF)."""
     cycle_count = 0
     while True:
@@ -45,13 +49,20 @@ async def deal_radar_loop(radar: StealRadar, interval_seconds: int = 90):
         try:
             alerts = await asyncio.wait_for(
                 radar.scan_all(only_platforms=["casio", "flipkart", "myntra"]),
-                timeout=180.0,
+                timeout=240.0,
             )
             print(f"[{now_str}] ✅ Universal Deals Scan #{cycle_count} completed. ({alerts} alert(s) dispatched)")
         except asyncio.TimeoutError:
-            logger.warning("Deal radar scan #%s timed out after 180s; resuming next cycle.", cycle_count)
+            logger.warning("Deal radar scan #%s timed out after 240s; resuming next cycle.", cycle_count)
         except Exception as exc:
             logger.error("Error during deal radar scan #%s: %s", cycle_count, exc)
+        finally:
+            cleanup_orphan_browser_drivers()
+
+        if cycle_count % 20 == 1:
+            sb_url, sb_headers = _get_supabase_rest_creds()
+            if sb_url and sb_headers:
+                await _prune_stale_daemon_logs(sb_url, sb_headers)
 
         print(f"⚡ Sleeping {interval_seconds}s until next deal scan...\n")
         await asyncio.sleep(interval_seconds)
@@ -69,29 +80,59 @@ async def manual_tracker_loop(tracker: Tracker, interval_seconds: int = 120):
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         print(f"\n[{now_str}] 📋 Checking Manual Telegram Tracked Products Cycle #{cycle_count}...")
         try:
-            tracked_alerts = await asyncio.wait_for(tracker.run_once(), timeout=180.0)
+            tracked_alerts = await asyncio.wait_for(tracker.run_once(), timeout=360.0)
             print(f"[{now_str}] ✅ Manual Track Cycle #{cycle_count} completed. ({tracked_alerts} custom alert(s))")
         except asyncio.TimeoutError:
-            logger.warning("Manual tracker cycle #%s timed out after 180s; continuing next cycle.", cycle_count)
+            logger.warning("Manual tracker cycle #%s timed out after 360s; continuing next cycle.", cycle_count)
         except Exception as exc:
             logger.error("Error during manual tracker cycle #%s: %s", cycle_count, exc)
+        finally:
+            cleanup_orphan_browser_drivers()
 
         print(f"💤 Sleeping {interval_seconds}s until next manual tracker pass...\n")
         await asyncio.sleep(interval_seconds)
 
 
-async def supabase_log_shipper_loop(interval_seconds: int = 15):
-    """Continuously flush new radar daemon log entries to Supabase so Vercel UI sees them in real-time."""
-    supabase_url = getattr(settings, "supabase_url", None) or os.getenv("SUPABASE_URL", "").rstrip("/")
+def _is_shippable_log_line(line: str, logger_name: str = "") -> bool:
+    """Exclude noisy HTTP/1.1 200 transport noise when shipping daemon logs to Supabase."""
+    low = line.lower()
+    if "httpx" in logger_name.lower() and "429" not in low and "error" not in low:
+        return False
+    if "http request: " in low and "200 ok" in low:
+        return False
+    return True
+
+
+def _get_supabase_rest_creds() -> tuple[str, dict[str, str]] | tuple[None, None]:
+    supabase_url = (getattr(settings, "supabase_url", None) or os.getenv("SUPABASE_URL", "")).rstrip("/")
     supabase_key = getattr(settings, "supabase_key", None) or os.getenv("SUPABASE_KEY")
     if not supabase_url or not supabase_key:
-        return
-
-    headers = {
+        return None, None
+    return supabase_url, {
         "apikey": supabase_key,
         "Authorization": f"Bearer {supabase_key}",
         "Content-Type": "application/json",
     }
+
+
+async def _prune_stale_daemon_logs(supabase_url: str, headers: dict[str, str]) -> None:
+    """Delete cloud daemon/VIP logs older than 24 hours to prevent custom_radar_rules bloat."""
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            await client.delete(
+                f"{supabase_url}/rest/v1/custom_radar_rules?name=in.(DAEMON_LOG,VIP_LOG)&created_at=lt.{cutoff}",
+                headers=headers,
+            )
+    except Exception as prune_exc:
+        logger.debug("Stale log prune note: %s", prune_exc)
+
+
+async def supabase_log_shipper_loop(interval_seconds: int = 15):
+    """Continuously flush new radar daemon log entries to Supabase so Vercel UI sees them in real-time."""
+    supabase_url, headers = _get_supabase_rest_creds()
+    if not supabase_url or not headers:
+        return
 
     log_path = "radar_daemon.log"
     last_pos = 0
@@ -107,10 +148,14 @@ async def supabase_log_shipper_loop(interval_seconds: int = 15):
     pat_bracket = re.compile(
         r"^\[(?P<timestamp>\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\]\s+(?P<message>.*)$"
     )
+    ticks = 0
 
     while True:
         try:
             await asyncio.sleep(interval_seconds)
+            ticks += 1
+            if ticks % 240 == 1:
+                await _prune_stale_daemon_logs(supabase_url, headers)
             if not os.path.exists(log_path):
                 continue
 
@@ -137,6 +182,8 @@ async def supabase_log_shipper_loop(interval_seconds: int = 15):
                 m2 = pat_bracket.match(l)
                 if m1:
                     d = m1.groupdict()
+                    if not _is_shippable_log_line(l, d["logger"]):
+                        continue
                     batch.append({
                         "name": "DAEMON_LOG",
                         "category": d["level"].upper(),
@@ -147,6 +194,8 @@ async def supabase_log_shipper_loop(interval_seconds: int = 15):
                     })
                 elif m2:
                     d = m2.groupdict()
+                    if not _is_shippable_log_line(l):
+                        continue
                     lvl = "WARNING" if "warn" in l.lower() else "INFO"
                     batch.append({
                         "name": "DAEMON_LOG",
@@ -193,6 +242,8 @@ async def flush_daemon_logs_to_supabase():
             m1 = pat_std.match(l)
             if m1:
                 d = m1.groupdict()
+                if not _is_shippable_log_line(l, d["logger"]):
+                    continue
                 batch.append({
                     "name": "DAEMON_LOG",
                     "category": d["level"].upper(),
@@ -206,15 +257,7 @@ async def flush_daemon_logs_to_supabase():
                 await client.post(f"{supabase_url}/rest/v1/custom_radar_rules", headers=headers, json=batch)
 
         # DISK IO BUDGET PROTECTION: Auto-prune cloud logs older than 24 hours to prevent database bloat
-        try:
-            cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
-            async with httpx.AsyncClient(timeout=5.0) as client:
-                await client.delete(
-                    f"{supabase_url}/rest/v1/custom_radar_rules?name=in.(DAEMON_LOG,VIP_LOG)&created_at=lt.{cutoff}",
-                    headers=headers,
-                )
-        except Exception as prune_exc:
-            logger.debug("Stale log prune note: %s", prune_exc)
+        await _prune_stale_daemon_logs(supabase_url, headers)
     except Exception as exc:
         logger.debug("Final Supabase log flush error: %s", exc)
 
@@ -372,6 +415,9 @@ async def probe_vip_watches(tracker: Tracker) -> int:
                 eff_str = f" (Eff: ₹{eff_price:g})" if eff_price and eff_price < deal_price else ""
                 detail_msg = f"Flipkart in_stock={in_stock} (₹{deal_price:g}{eff_str})"
             else:
+                if CasioScraper.is_rate_limited():
+                    logger.debug("[VIP Sniper] Skipping %s during global Casio 429 cooldown", watch["name"])
+                    continue
                 js_url = f"{target_url}.js"
                 ua = random.choice(USER_AGENTS) if USER_AGENTS else "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
                 headers = {
@@ -407,7 +453,12 @@ async def probe_vip_watches(tracker: Tracker) -> int:
                         else:
                             detail_msg = "Unlisted / Awaiting restock drop"
                     elif r.status_code == 429:
-                        detail_msg = "Rate limited (HTTP 429) - retrying next window"
+                        try:
+                            retry_after = int(r.headers.get("Retry-After", "120"))
+                        except ValueError:
+                            retry_after = 120
+                        CasioScraper.mark_rate_limited(retry_after)
+                        detail_msg = f"Rate limited (HTTP 429) - cooldown {min(300, max(30, retry_after))}s"
 
                 # Verify price via scraper if in stock
                 if in_stock:
@@ -809,12 +860,12 @@ async def main():
     await tg_bot.init()
 
     manual_interval = 120
-    casio_interval = 90
+    casio_interval = 180
     shoes_interval = 600
     for arg in sys.argv[1:]:
         if arg.isdigit():
             manual_interval = int(arg)
-            casio_interval = min(90, int(arg))
+            casio_interval = max(120, min(180, int(arg)))
 
     print("\n" + "=" * 70)
     print("🚀 PRICETRACKER 24/7 AUTONOMOUS DEAL & PRICE RADAR STARTED")

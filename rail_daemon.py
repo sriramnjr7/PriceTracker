@@ -488,6 +488,63 @@ class CommuteStateStore:
         except Exception as exc:
             logger.warning("Supabase sync skipped/failed: %s", exc)
 
+    def record_commute_history(
+        self,
+        direction: str,
+        train_no: str,
+        mode: str = "TRAIN",
+        delay_mins: int = 0,
+        scheduled_dep: str = "",
+        actual_dep: str = "",
+    ) -> None:
+        """Persist completed morning/evening commute metrics once per date+direction."""
+        if not (SUPABASE_URL and SUPABASE_KEY):
+            return
+        flag_key = f"{direction.lower()}_history_logged"
+        if self.state_data.get(flag_key):
+            return
+        try:
+            sched = rail_tracker.CORRIDOR_SCHEDULES.get(train_no, {}) if rail_tracker else {}
+            if direction.upper() == "MORNING":
+                origin = "HSRA"
+                dest = "BLRR"
+                sch_d = scheduled_dep or sched.get("hsra_dep", "")
+                act_d = actual_dep or self.state_data.get("morning_projected_dep", "")
+            else:
+                origin = "BLRR" if train_no in ("66585", "16211", "66583") else "CRLM"
+                dest = "HSRA"
+                sch_d = scheduled_dep or sched.get("blrr_dep" if origin == "BLRR" else "crlm_dep", "")
+                act_d = actual_dep or (rail_tracker.add_minutes_to_time(sch_d, delay_mins) if (rail_tracker and sch_d) else "")
+
+            payload = {
+                "date": self.state_data.get("date", get_ist_now().strftime("%Y-%m-%d")),
+                "direction": direction.upper(),
+                "train_no": train_no,
+                "origin_station": origin,
+                "dest_station": dest,
+                "scheduled_dep": sch_d or None,
+                "actual_dep": act_d or None,
+                "dep_delay_mins": int(delay_mins or 0),
+                "arr_delay_mins": int(delay_mins or 0),
+                "mode": mode,
+            }
+            url = f"{SUPABASE_URL.rstrip('/')}/rest/v1/commute_history"
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "apikey": SUPABASE_KEY,
+                    "Authorization": f"Bearer {SUPABASE_KEY}",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=5) as _:
+                self.state_data[flag_key] = True
+                logger.info("Recorded %s commute_history row for %s (%s).", direction, train_no, mode)
+        except Exception as exc:
+            logger.debug("commute_history insert skipped/failed: %s", exc)
+
     def sync_from_supabase(self) -> bool:
         """Hydrate remote state from Supabase so dashboard toggles (/mute, /wfh, etc.) immediately update local state."""
         if not (SUPABASE_URL and SUPABASE_KEY):
@@ -532,6 +589,7 @@ class CommuteStateStore:
                             self.state_data["evening_stepped_out"] = False
                             self.state_data["evening_completed"] = False
                             self.state_data["last_evening_delay_reported"] = 0
+                            self.state_data.pop("last_evening_delay_alert_time", None)
                             if is_manual_override or not remote_updated:
                                 self.state_data["user_manually_selected_train"] = True
                             changed = True
@@ -542,6 +600,7 @@ class CommuteStateStore:
                             self.state_data["morning_milestone_fired"] = False
                             self.state_data["morning_completed"] = False
                             self.state_data["last_delay_reported"] = 0
+                            self.state_data.pop("last_morning_delay_alert_time", None)
                             if is_manual_override or not remote_updated:
                                 self.state_data["user_manually_selected_train"] = True
                             changed = True
@@ -750,6 +809,27 @@ class RailDaemon:
         self.store.state_data["last_recommended_train"] = rec["train_no"]
         self.store.save(sync_supabase=True)
 
+    @staticmethod
+    def _should_send_delay_alert(
+        current_delay: int,
+        last_reported_delay: int,
+        current_time: str,
+        last_alert_time: Optional[str],
+    ) -> bool:
+        """Gate proactive delay updates: first delay alerts immediately, updates require >=5m shift and 5m cooldown unless urgent."""
+        if current_delay > 0 and last_reported_delay == 0:
+            return True
+        delta = abs(current_delay - last_reported_delay)
+        if delta < 5:
+            return False
+        if current_delay < last_reported_delay:
+            return True
+        if last_alert_time:
+            elapsed = rail_tracker.minutes_difference(last_alert_time, current_time)
+            if 0 <= elapsed < 5 and delta < 10:
+                return False
+        return True
+
     def handle_morning_tracking(self, current_time: str, now: Optional[datetime] = None) -> None:
         """
         Continuously tracks active morning train (16212 Salem Exp, 66596 MEMU, or 66584 MEMU).
@@ -813,6 +893,9 @@ class RailDaemon:
                     logger.info("Suppressed morning milestone alert: Alerts muted")
                 self.store.state_data["morning_stepped_out"] = True
                 self.store.state_data["morning_milestone_fired"] = True
+                self.store.state_data["last_delay_reported"] = current_delay
+                self.store.state_data["last_step_out_reported"] = step_out_time
+                self.store.state_data["last_morning_delay_alert_time"] = current_time
                 self.store.save(sync_supabase=True)
 
         last_rec = self.store.state_data.get("last_recommended_train")
@@ -874,10 +957,15 @@ class RailDaemon:
         last_reported_delay = self.store.state_data.get("last_delay_reported", 0)
         last_reported_step_out = self.store.state_data.get("last_step_out_reported", "08:15")
 
-        # 3. Check if delay changed noticeably (>= 3 minutes shift)
+        # 3. Check if delay changed noticeably (>= 5 minutes shift, with 5m cooldown on repeat creep)
         # Suppress delay alerts if train has already departed or if current_time >= projected_dep
         train_has_departed = rail_tracker.minutes_difference(projected_dep, current_time) > 0
-        if not train_has_departed and (abs(current_delay - last_reported_delay) >= 3 or (current_delay > 0 and last_reported_delay == 0)):
+        if not train_has_departed and self._should_send_delay_alert(
+            current_delay,
+            last_reported_delay,
+            current_time,
+            self.store.state_data.get("last_morning_delay_alert_time"),
+        ):
             last_dep = self.store.state_data.get("morning_projected_dep", projected_dep)
             dep_diff = rail_tracker.minutes_difference(last_dep, projected_dep)
 
@@ -951,6 +1039,7 @@ class RailDaemon:
 
             self.store.state_data["last_delay_reported"] = current_delay
             self.store.state_data["last_step_out_reported"] = step_out_time
+            self.store.state_data["last_morning_delay_alert_time"] = current_time
             self.store.save(sync_supabase=True)
 
         # 3. Check Step-Out Alert Trigger: When current_time reaches step_out_time (-1m to 0m)
@@ -970,11 +1059,15 @@ class RailDaemon:
             else:
                 logger.info("Suppressed morning step-out alert push: Alerts muted")
             self.store.state_data["morning_stepped_out"] = True
+            self.store.state_data["last_delay_reported"] = current_delay
+            self.store.state_data["last_step_out_reported"] = step_out_time
+            self.store.state_data["last_morning_delay_alert_time"] = current_time
             self.store.save(sync_supabase=True)
 
         # 4. Check Morning Completion: When train departs Hosur or time passes 09:40
         if current_time >= "09:40" or rail_tracker.minutes_difference(projected_dep, current_time) > 15:
             self.store.state_data["morning_completed"] = True
+            self.store.record_commute_history("MORNING", active_train, delay_mins=current_delay, actual_dep=projected_dep)
             self.store.transition_state(STATE_MIDDAY_STANDBY, "Morning commute completed")
 
     # -------------------------------------------------------------------------
@@ -1109,6 +1202,8 @@ class RailDaemon:
                     logger.info("Suppressed evening milestone alert push: Alerts muted")
                 self.store.state_data["evening_milestone_fired"] = True
                 self.store.state_data["evening_stepped_out"] = True
+                self.store.state_data["last_evening_delay_reported"] = current_delay
+                self.store.state_data["last_evening_delay_alert_time"] = current_time
                 self.store.save(sync_supabase=True)
 
         # 2. Time-Based Leave-Desk Check (Fallback when physical milestone not reported or train delayed)
@@ -1129,9 +1224,11 @@ class RailDaemon:
                     logger.info("Suppressed evening leave-desk alert push: Alerts muted")
                 self.store.state_data["evening_milestone_fired"] = True
                 self.store.state_data["evening_stepped_out"] = True
+                self.store.state_data["last_evening_delay_reported"] = current_delay
+                self.store.state_data["last_evening_delay_alert_time"] = current_time
                 self.store.save(sync_supabase=True)
 
-        # 3. Live Delay Shift Monitoring (>= 3 minutes change)
+        # 3. Live Delay Shift Monitoring (>= 5 minutes change, with 5m cooldown)
         last_evening_delay = self.store.state_data.get("last_evening_delay_reported", 0)
         target_stn = next((s for s in status.get("stations", []) if s.get("code") == target_station), None)
         curr_stn = status.get("current_station", "").upper()
@@ -1143,7 +1240,12 @@ class RailDaemon:
                     has_departed_boarding = True
 
         if not has_departed_boarding and not self.store.state_data.get("evening_completed"):
-            if abs(current_delay - last_evening_delay) >= 3 or (current_delay > 0 and last_evening_delay == 0):
+            if self._should_send_delay_alert(
+                current_delay,
+                last_evening_delay,
+                current_time,
+                self.store.state_data.get("last_evening_delay_alert_time"),
+            ):
                 already_stepped_out = self.store.state_data.get("evening_stepped_out", False) or (
                     rail_tracker.minutes_difference(current_time, leave_desk_time) <= 0 if leave_desk_time else False
                 )
@@ -1192,6 +1294,7 @@ class RailDaemon:
                 else:
                     logger.info("Suppressed evening delay shift push: Alerts muted")
                 self.store.state_data["last_evening_delay_reported"] = current_delay
+                self.store.state_data["last_evening_delay_alert_time"] = current_time
                 self.store.save(sync_supabase=True)
 
         # 4. Check if train has departed boarding station
@@ -1202,6 +1305,7 @@ class RailDaemon:
                 else:
                     logger.info("Suppressed evening en-route alert push: Alerts muted")
                 self.store.state_data["evening_completed"] = True
+                self.store.record_commute_history("EVENING", active_train, delay_mins=current_delay, actual_dep=boarding_eta)
                 self.store.transition_state(STATE_HIBERNATION, "Evening commute completed")
 
     # -------------------------------------------------------------------------
@@ -1459,6 +1563,7 @@ class RailDaemon:
                 self.store.state_data["evening_stepped_out"] = False
                 self.store.state_data["evening_completed"] = False
                 self.store.state_data["last_evening_delay_reported"] = 0
+                self.store.state_data.pop("last_evening_delay_alert_time", None)
             self.store.state_data["evening_train"] = t_no
             self.store.state_data["user_manually_selected_train"] = True
             self.store.transition_state(STATE_EVENING_TRACKING, f"User tracking evening train {t_no}")
@@ -1468,6 +1573,7 @@ class RailDaemon:
                 self.store.state_data["morning_milestone_fired"] = False
                 self.store.state_data["morning_completed"] = False
                 self.store.state_data["last_delay_reported"] = 0
+                self.store.state_data.pop("last_morning_delay_alert_time", None)
             self.store.state_data["morning_train"] = t_no
             self.store.state_data["user_manually_selected_train"] = True
             if "06:45" <= now_time < "09:40":
@@ -1588,6 +1694,12 @@ class RailDaemon:
         curr_state = st.get("state", "")
         if "MORNING" in curr_state:
             st["morning_completed"] = True
+            self.store.record_commute_history(
+                "MORNING",
+                st.get("morning_train", "66596"),
+                delay_mins=int(st.get("morning_delay_mins") or 0),
+                actual_dep=st.get("morning_projected_dep", ""),
+            )
             self.store.transition_state(STATE_MIDDAY_STANDBY, "User reached destination (morning)")
             msg = (
                 "🎉 *Destination Reached!*\n\n"
@@ -1596,6 +1708,11 @@ class RailDaemon:
             )
         else:
             st["evening_completed"] = True
+            self.store.record_commute_history(
+                "EVENING",
+                st.get("evening_train", "16232"),
+                delay_mins=int(st.get("last_evening_delay_reported") or 0),
+            )
             self.store.transition_state(STATE_HIBERNATION, "User reached home (evening)")
             msg = (
                 "🏠 *Welcome Home to Hosur!*\n\n"

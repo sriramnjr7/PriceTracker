@@ -436,6 +436,85 @@ def test_normalize_product_url_variant_and_tracking_params():
     assert "https://www.flipkart.com/mi-power-bank/p/itm123?pid=PWB123XYZ" in norm_fk
 
 
+@pytest.mark.asyncio
+async def test_amazon_bot_challenge_detection_and_skips_httpx():
+    """Verify Amazon <html class='a-no-js'> 3.7KB soft-block is rejected and skips redundant httpx retries."""
+    from scrapers import get_scraper
+
+    scraper = get_scraper("amazon")
+    stub_html = '<html class="a-no-js" lang="en-us"><head><title dir="ltr">Amazon.in</title></head><body></body></html>' + (" " * 3650)
+    assert scraper._is_bot_challenge(stub_html, "amazon") is True
+
+    mock_scrapling_resp = MagicMock(status=200, html_content=stub_html, body=stub_html.encode())
+    with patch("scrapling.Fetcher.get", return_value=mock_scrapling_resp), \
+         patch("httpx.AsyncClient.get", new_callable=AsyncMock) as mock_httpx_get, \
+         patch.object(scraper, "_polite_delay", new_callable=AsyncMock):
+        html = await scraper._static_fetch("https://www.amazon.in/dp/B0F7R82LHJ")
+        assert html is None
+        mock_httpx_get.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_elitehubs_429_triggers_cooldown_without_fallback_cascade():
+    """Verify HTTP 429 on EliteHubs .js stops immediately and engages domain cooldown."""
+    from scrapers.base import ScrapeError
+
+    EliteHubsScraper._rate_limited_until = 0.0
+    scraper = EliteHubsScraper()
+
+    resp_429 = MagicMock(status_code=429, headers={"Retry-After": "90"})
+    try:
+        with patch("httpx.AsyncClient.get", AsyncMock(return_value=resp_429)) as mock_get, \
+             patch.object(scraper, "_static_fetch", new_callable=AsyncMock) as mock_static:
+            with pytest.raises(ScrapeError, match="429"):
+                await scraper.scrape("https://elitehubs.com/products/crucial-p3-1tb")
+            assert mock_get.call_count == 1
+            mock_static.assert_not_called()
+
+            # Second call within cooldown raises immediately without making any HTTP request
+            mock_get.reset_mock()
+            with pytest.raises(ScrapeError, match="cooldown"):
+                await scraper.scrape("https://elitehubs.com/products/lenovo-8gb-ram")
+            mock_get.assert_not_called()
+    finally:
+        EliteHubsScraper._rate_limited_until = 0.0
+
+
+@pytest.mark.asyncio
+async def test_casio_rate_limit_and_radar_catalog_deduplication():
+    """Verify Casio 429 triggers non-blocking cooldown and StealRadar deduplicates catalog scans across rules."""
+    from radar import StealRadar
+    from radar_rules import RadarRule
+
+    CasioScraper._rate_limited_until = 0.0
+    scraper = CasioScraper()
+    resp_429 = MagicMock(status_code=429, headers={"Retry-After": "60"})
+    try:
+        with patch("httpx.AsyncClient.get", AsyncMock(return_value=resp_429)) as mock_get:
+            res = await scraper._safe_get(MagicMock(get=mock_get), "https://casiostore.bhawar.com/collections/silent-sale/products.json")
+            assert res is None
+            assert CasioScraper.is_rate_limited() is True
+    finally:
+        CasioScraper._rate_limited_until = 0.0
+
+    # Verify StealRadar deduplicates catalog scans across multiple Casio rules in one scan_all pass
+    radar = StealRadar()
+    radar.init = AsyncMock()
+    radar.db = MagicMock()
+    radar.db.get_custom_rules = AsyncMock(return_value=[])
+    radar.db.is_deal_recently_notified = AsyncMock(return_value=True)
+
+    r1 = RadarRule(name="R50", category="Watches", query="g-shock", brand="Casio", platforms=["casio"], min_discount=50.0, is_active=True)
+    r2 = RadarRule(name="R70", category="Watches", query="casio watch", brand="Casio", platforms=["casio"], min_discount=70.0, is_active=True)
+
+    with patch("radar.DEFAULT_RADAR_RULES", [r1, r2]), \
+         patch("radar.SUPERCOIN_CATEGORY_RULES", []), \
+         patch("scrapers.casio.CasioScraper.scan_catalog_deals", new_callable=AsyncMock, return_value=[]) as mock_cat:
+        await radar.scan_all(only_platforms=["casio"])
+        assert mock_cat.await_count == 1
+
+
+
 
 
 

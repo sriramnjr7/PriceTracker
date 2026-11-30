@@ -27,8 +27,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import random
 import re
+import shutil
+import signal
+import weakref
 from abc import ABC
 from dataclasses import dataclass
 from typing import Optional
@@ -39,6 +43,127 @@ from bs4 import BeautifulSoup
 from config import settings
 
 logger = logging.getLogger(__name__)
+
+_LOOP_BROWSER_SEMS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = weakref.WeakKeyDictionary()
+_CHALLENGE_MARKERS = (
+    "api-services-support@amazon.com",
+    "validatecaptcha",
+    "/errors/validatecaptcha",
+    "sorry, we just need to make sure you're not a robot",
+)
+
+
+def get_browser_semaphore() -> asyncio.Semaphore:
+    """Return a per-event-loop Semaphore(1) so at most one headless browser runs on the 1 GB VM."""
+    loop = asyncio.get_running_loop()
+    sem = _LOOP_BROWSER_SEMS.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(1)
+        _LOOP_BROWSER_SEMS[loop] = sem
+    return sem
+
+
+async def launch_chromium(playwright, headless: bool = True):
+    """Launch Playwright Chromium using installed Chrome only when present, with safe VM flags."""
+    args = [
+        "--disable-blink-features=AutomationControlled",
+        "--no-sandbox",
+        "--disable-dev-shm-usage",
+        "--disable-gpu",
+        "--disable-extensions",
+    ]
+    has_system_chrome = bool(
+        shutil.which("google-chrome")
+        or os.path.exists("/opt/google/chrome/chrome")
+        or os.path.exists(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
+    )
+    if has_system_chrome:
+        try:
+            return await playwright.chromium.launch(channel="chrome", headless=headless, args=args)
+        except Exception:
+            pass
+    return await playwright.chromium.launch(headless=headless, args=args)
+
+
+def cleanup_orphan_browser_drivers() -> int:
+    """Reap leaked patchright/playwright node drivers when no browser fetch holds the semaphore."""
+    if os.name != "posix" or not os.path.isdir("/proc"):
+        return 0
+    try:
+        sem = get_browser_semaphore()
+        if sem.locked():
+            return 0
+    except RuntimeError:
+        pass
+
+    my_pid = os.getpid()
+    procs: dict[int, tuple[int, str]] = {}
+    try:
+        for entry in os.scandir("/proc"):
+            if not entry.name.isdigit():
+                continue
+            pid = int(entry.name)
+            if pid == my_pid:
+                continue
+            try:
+                with open(f"/proc/{pid}/stat", "r", encoding="utf-8", errors="ignore") as f:
+                    stat_txt = f.read()
+                rparen = stat_txt.rfind(")")
+                if rparen == -1:
+                    continue
+                ppid = int(stat_txt[rparen + 2 :].split()[1])
+                with open(f"/proc/{pid}/cmdline", "rb") as f:
+                    cmd = f.read().replace(b"\x00", b" ").decode("utf-8", errors="ignore")
+                procs[pid] = (ppid, cmd)
+            except (FileNotFoundError, ProcessLookupError, PermissionError, ValueError, IndexError):
+                continue
+    except Exception:
+        return 0
+
+    driver_tokens = (
+        "patchright/driver/node",
+        "playwright/driver/node",
+        "chrome-headless-shell",
+        "/chromium",
+    )
+    roots = [
+        pid
+        for pid, (ppid, cmd) in procs.items()
+        if ppid == my_pid and any(tok in cmd for tok in driver_tokens)
+    ]
+    if not roots:
+        return 0
+
+    # Walk descendants so grandchild Chromium helpers are killed before their driver node,
+    # preventing Chromium processes from being reparented to PID 1.
+    children_by_ppid: dict[int, list[int]] = {}
+    for pid, (ppid, _) in procs.items():
+        children_by_ppid.setdefault(ppid, []).append(pid)
+
+    ordered_to_kill: list[int] = []
+    seen = set(roots)
+    frontier = list(roots)
+    while frontier:
+        ordered_to_kill.extend(frontier)
+        next_frontier: list[int] = []
+        for parent_pid in frontier:
+            for child_pid in children_by_ppid.get(parent_pid, ()):
+                if child_pid not in seen:
+                    seen.add(child_pid)
+                    next_frontier.append(child_pid)
+        frontier = next_frontier
+
+    killed = 0
+    for pid in reversed(ordered_to_kill):
+        try:
+            os.kill(pid, signal.SIGKILL)
+            killed += 1
+        except (ProcessLookupError, PermissionError):
+            continue
+
+    if killed:
+        logger.warning("Reaped %d orphaned browser/driver process(es) of PID %d", killed, my_pid)
+    return killed
 
 USER_AGENTS = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
@@ -273,13 +398,29 @@ class BaseScraper(ABC):
                 pass
         return None
 
+    @staticmethod
+    def _is_bot_challenge(html: Optional[str], platform: str = "") -> bool:
+        """Detect CAPTCHA / JS anti-bot stub responses before wasting parse or fallback cycles."""
+        if not html:
+            return True
+        snippet = html[:6000].lower()
+        if any(marker in snippet for marker in _CHALLENGE_MARKERS):
+            return True
+        if platform == "amazon" and len(html) < 12000:
+            has_product_dom = ("id=\"producttitle\"" in snippet) or ("pricetopay" in snippet)
+            if ("a-no-js" in snippet or "<title dir=\"ltr\">amazon.in</title>" in snippet) and not has_product_dom:
+                return True
+        return False
+
     # ------------------------------------------------------------ static fetch
     async def _static_fetch(self, url: str) -> Optional[str]:
         """Fetch static page with Scrapling (TLS impersonation) or httpx fallback."""
-        import os
         is_serverless = bool(os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME"))
-        retries = 2 if is_serverless else self.config.retries
+        retries = 2 if is_serverless else int(self.config.retries)
+        if self.platform == "amazon":
+            retries = min(retries, 2)
         timeout_val = 15 if is_serverless else int(self.config.request_timeout)
+        saw_bot_challenge = False
 
         # 1. Try Scrapling Fetcher with Chrome TLS Impersonation (AGENTS.md specification)
         try:
@@ -301,20 +442,26 @@ class BaseScraper(ABC):
                             else ""
                         )
                         if body_html and len(body_html) > 3000:
-                            # Reject bot challenge / captcha pages
-                            lower_snippet = body_html[:4000].lower()
-                            if not any(cap in lower_snippet for cap in ("api-services-support@amazon.com", "validatecaptcha", "/errors/validatecaptcha")):
+                            if not self._is_bot_challenge(body_html, self.platform):
                                 return body_html
-                            logger.warning("[%s] Scrapling received captcha challenge (attempt %s/%s)", self.platform, attempt + 1, retries)
+                            saw_bot_challenge = True
+                            logger.warning("[%s] Scrapling received bot challenge (attempt %s/%s)", self.platform, attempt + 1, retries)
+                        elif body_html and self._is_bot_challenge(body_html, self.platform):
+                            saw_bot_challenge = True
                     logger.warning(
-                        "[%s] scrapling GET %s -> HTTP %s (attempt %s/%s)",
-                        self.platform, url, response.status, attempt + 1, retries,
+                        "[%s] scrapling GET %s -> HTTP %s (len=%s, attempt %s/%s)",
+                        self.platform, url, response.status, len(getattr(response, "body", b"") or b""), attempt + 1, retries,
                     )
                 except Exception as exc:
                     logger.warning("[%s] scrapling fetch error: %s", self.platform, exc)
-                await self._polite_delay(backoff=attempt + 1)
+                if attempt + 1 < retries:
+                    await self._polite_delay(backoff=attempt + 1)
         except (ImportError, AttributeError) as exc:
             logger.debug("[%s] Scrapling Fetcher unavailable: %s", self.platform, exc)
+
+        # Plain httpx lacks TLS impersonation and is consistently blocked after an Amazon bot wall
+        if self.platform == "amazon" and saw_bot_challenge:
+            return None
 
         # 2. Fallback to standard httpx GET with realistic browser headers & Google referer
         headers = {
@@ -338,36 +485,39 @@ class BaseScraper(ABC):
                 ) as client:
                     response = await client.get(url, headers=headers)
                 if response.status_code == 200 and len(response.text) > 3000:
-                    lower_snippet = response.text[:4000].lower()
-                    if not any(cap in lower_snippet for cap in ("api-services-support@amazon.com", "validatecaptcha", "/errors/validatecaptcha")):
+                    if not self._is_bot_challenge(response.text, self.platform):
                         return response.text
                 logger.warning(
                     "[%s] static GET %s -> HTTP %s (len=%s, attempt %s/%s)",
                     self.platform, url, response.status_code, len(response.text), attempt + 1, retries,
                 )
+                if self.platform == "amazon" and response.status_code == 200 and self._is_bot_challenge(response.text, self.platform):
+                    break
             except (httpx.HTTPError, Exception) as exc:
                 logger.warning("[%s] static GET failed: %s", self.platform, exc)
-            await self._polite_delay(backoff=attempt + 1)
+            if attempt + 1 < retries:
+                await self._polite_delay(backoff=attempt + 1)
         return None
 
     # ---------------------------------------------------------------- JS fetch
     async def _js_fetch(self, url: str) -> Optional[str]:
-        """Render page in headless browser using Scrapling StealthyFetcher or Playwright fallback."""
-        import os
+        """Render page in headless browser using a single shared Semaphore(1) on constrained VMs."""
         if os.getenv("CI") or os.getenv("GITHUB_ACTIONS") or os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME"):
             logger.debug("[%s] Skipping headless browser fetch in CI/serverless environment", self.platform)
             return None
 
-        # 1. Try Scrapling StealthyFetcher (anti-bot bypass) via async_fetch
-        try:
-            from scrapling import StealthyFetcher
-            for attempt in range(self.config.retries):
+        js_timeout_ms = min(15000, int(self.config.request_timeout * 1000))
+
+        async with get_browser_semaphore():
+            # 1. Try Scrapling StealthyFetcher (1 attempt to prevent stacked Chromium OOM/leaks)
+            try:
+                from scrapling import StealthyFetcher
                 try:
                     response = await StealthyFetcher.async_fetch(
                         url,
                         headless=self.config.headless,
                         network_idle=True,
-                        timeout=int(self.config.request_timeout * 1000),
+                        timeout=js_timeout_ms,
                     )
                     if response.status == 200:
                         body_html = getattr(response, "html_content", "") or (
@@ -375,92 +525,84 @@ class BaseScraper(ABC):
                             if hasattr(response, "body")
                             else ""
                         )
-                        if body_html and len(body_html) > 5000:
+                        if body_html and len(body_html) > 5000 and not self._is_bot_challenge(body_html, self.platform):
                             return body_html
                 except Exception as exc:
                     logger.debug("[%s] scrapling stealth fetch error: %s", self.platform, exc)
-                await self._polite_delay(backoff=attempt + 1)
-        except (ImportError, AttributeError):
-            pass
+            except (ImportError, AttributeError):
+                pass
 
-        # 2. Fallback to native Playwright
-        stealth = None
-        try:
-            from playwright_stealth import Stealth
+            # 2. Single Playwright fallback with guaranteed browser/context teardown
+            stealth = None
+            try:
+                from playwright_stealth import Stealth
+                stealth = Stealth()
+            except Exception as exc:  # playwright-stealth missing or incompatible
+                logger.info("playwright-stealth unavailable (%s); continuing without it", exc)
 
-            stealth = Stealth()
-        except Exception as exc:  # playwright-stealth missing or incompatible
-            logger.info("playwright-stealth unavailable (%s); continuing without it", exc)
-
-        for attempt in range(self.config.retries):
             try:
                 from playwright.async_api import async_playwright
 
                 async with async_playwright() as p:
-                    # Prefer installed Google Chrome channel for realistic TLS fingerprint
+                    browser = await launch_chromium(p, headless=self.config.headless)
+                    context = None
                     try:
-                        browser = await p.chromium.launch(
-                            channel="chrome",
-                            headless=self.config.headless,
-                            args=["--disable-blink-features=AutomationControlled", "--no-sandbox"],
+                        loc = self.config.get_location()
+                        context = await browser.new_context(
+                            user_agent=self._random_user_agent(),
+                            locale="en-IN",
+                            timezone_id="Asia/Kolkata",
+                            viewport={"width": 1366, "height": 900},
+                            geolocation={"latitude": loc["lat"], "longitude": loc["lon"]},
+                            permissions=["geolocation"],
                         )
-                    except Exception:
-                        browser = await p.chromium.launch(
-                            headless=self.config.headless,
-                            args=["--disable-blink-features=AutomationControlled", "--no-sandbox"],
-                        )
 
-                    loc = self.config.get_location()
-                    context = await browser.new_context(
-                        user_agent=self._random_user_agent(),
-                        locale="en-IN",
-                        timezone_id="Asia/Kolkata",
-                        viewport={"width": 1366, "height": 900},
-                        geolocation={"latitude": loc["lat"], "longitude": loc["lon"]},
-                        permissions=["geolocation"],
-                    )
-
-                    # Pre-seed dark store cookies for Q-commerce platforms
-                    pincode = loc.get("pincode", "560103")
-                    lat_str = str(loc["lat"])
-                    lon_str = str(loc["lon"])
-                    try:
-                        await context.add_cookies([
-                            {"name": "_bb_pincode", "value": pincode, "domain": ".bigbasket.com", "path": "/"},
-                            {"name": "_bb_cid", "value": "1", "domain": ".bigbasket.com", "path": "/"},
-                            {"name": "lat", "value": lat_str, "domain": ".blinkit.com", "path": "/"},
-                            {"name": "lon", "value": lon_str, "domain": ".blinkit.com", "path": "/"},
-                            {"name": "location_pincode", "value": pincode, "domain": ".blinkit.com", "path": "/"},
-                            {"name": "user_pincode", "value": pincode, "domain": ".zeptonow.com", "path": "/"},
-                        ])
-                    except Exception:
-                        pass
-
-                    if stealth is not None:
+                        pincode = loc.get("pincode", "560103")
+                        lat_str = str(loc["lat"])
+                        lon_str = str(loc["lon"])
                         try:
-                            await stealth.apply_stealth_async(context)
-                        except Exception as exc:  # pragma: no cover
-                            logger.debug("stealth apply failed: %s", exc)
-                    page = await context.new_page()
-                    try:
+                            await context.add_cookies([
+                                {"name": "_bb_pincode", "value": pincode, "domain": ".bigbasket.com", "path": "/"},
+                                {"name": "_bb_cid", "value": "1", "domain": ".bigbasket.com", "path": "/"},
+                                {"name": "lat", "value": lat_str, "domain": ".blinkit.com", "path": "/"},
+                                {"name": "lon", "value": lon_str, "domain": ".blinkit.com", "path": "/"},
+                                {"name": "location_pincode", "value": pincode, "domain": ".blinkit.com", "path": "/"},
+                                {"name": "user_pincode", "value": pincode, "domain": ".zeptonow.com", "path": "/"},
+                            ])
+                        except Exception:
+                            pass
+
+                        if stealth is not None:
+                            try:
+                                await stealth.apply_stealth_async(context)
+                            except Exception as exc:  # pragma: no cover
+                                logger.debug("stealth apply failed: %s", exc)
+
+                        page = await context.new_page()
                         await page.goto(
                             url,
                             wait_until="domcontentloaded",
-                            timeout=int(self.config.request_timeout * 1000),
+                            timeout=js_timeout_ms,
                         )
-                        # Give client-side JS a moment, then wait for a price
-                        # node to appear (the actual value is parsed later).
                         await page.wait_for_timeout(self.config.js_wait_milliseconds)
                         await self._wait_for_price(page)
-                        return await page.content()
+                        content = await page.content()
+                        if content and not self._is_bot_challenge(content, self.platform):
+                            return content
                     except Exception as exc:
                         logger.warning("[%s] page interaction issue: %s", self.platform, exc)
                     finally:
-                        await context.close()
-                        await browser.close()
+                        if context is not None:
+                            try:
+                                await context.close()
+                            except Exception:
+                                pass
+                        try:
+                            await browser.close()
+                        except Exception:
+                            pass
             except Exception as exc:
                 logger.warning("[%s] browser launch/use failed: %s", self.platform, exc)
-            await self._polite_delay(backoff=attempt + 1)
         return None
 
     async def _wait_for_price(self, page) -> None:

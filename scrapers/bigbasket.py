@@ -13,7 +13,7 @@ from urllib.parse import quote_plus
 from bs4 import BeautifulSoup
 from playwright.async_api import async_playwright
 
-from .base import BaseScraper, ScrapeResult
+from .base import BaseScraper, ScrapeResult, get_browser_semaphore, launch_chromium
 
 logger = logging.getLogger(__name__)
 
@@ -86,30 +86,37 @@ class BigBasketScraper(BaseScraper):
         loc = self.config.get_location()
 
         try:
-            async with async_playwright() as p:
-                browser = await p.chromium.launch(
-                    channel="chrome",
-                    headless=self.config.headless,
-                    args=["--disable-blink-features=AutomationControlled", "--no-sandbox"],
-                )
-                context = await browser.new_context(
-                    user_agent=self._random_user_agent(),
-                    locale="en-IN",
-                    timezone_id="Asia/Kolkata",
-                    geolocation={"latitude": loc["lat"], "longitude": loc["lon"]},
-                    permissions=["geolocation"],
-                )
-                await context.add_cookies([
-                    {"name": "_bb_pincode", "value": loc.get("pincode", "560103"), "domain": ".bigbasket.com", "path": "/"},
-                    {"name": "_bb_cid", "value": "1", "domain": ".bigbasket.com", "path": "/"},
-                ])
+            async with get_browser_semaphore():
+                async with async_playwright() as p:
+                    browser = await launch_chromium(p, headless=self.config.headless)
+                    context = None
+                    try:
+                        context = await browser.new_context(
+                            user_agent=self._random_user_agent(),
+                            locale="en-IN",
+                            timezone_id="Asia/Kolkata",
+                            geolocation={"latitude": loc["lat"], "longitude": loc["lon"]},
+                            permissions=["geolocation"],
+                        )
+                        await context.add_cookies([
+                            {"name": "_bb_pincode", "value": loc.get("pincode", "560103"), "domain": ".bigbasket.com", "path": "/"},
+                            {"name": "_bb_cid", "value": "1", "domain": ".bigbasket.com", "path": "/"},
+                        ])
 
-                page = await context.new_page()
-                await page.goto(url, wait_until="domcontentloaded", timeout=25000)
-                await page.wait_for_timeout(3500)
-                html = await page.content()
-                await context.close()
-                await browser.close()
+                        page = await context.new_page()
+                        await page.goto(url, wait_until="domcontentloaded", timeout=25000)
+                        await page.wait_for_timeout(3500)
+                        html = await page.content()
+                    finally:
+                        if context is not None:
+                            try:
+                                await context.close()
+                            except Exception:
+                                pass
+                        try:
+                            await browser.close()
+                        except Exception:
+                            pass
 
                 soup = BeautifulSoup(html, "html.parser")
                 cards = soup.select("li.PaginateItems___StyledLi-sc-1yrbjdr-0, div[class*='SKUDeck'], li[class*='PaginateItems']")

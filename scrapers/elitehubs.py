@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from typing import Optional
 from urllib.parse import urlparse
 
 import httpx
 from bs4 import BeautifulSoup
 
-from .base import BaseScraper, ScrapeResult
+from .base import BaseScraper, ScrapeError, ScrapeResult
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +23,15 @@ logger = logging.getLogger(__name__)
 class EliteHubsScraper(BaseScraper):
     platform: str = "elitehubs"
     prefer_js: bool = False
+    _rate_limited_until: float = 0.0
+
+    @classmethod
+    def _record_rate_limit(cls, headers: httpx.Headers) -> None:
+        try:
+            retry_after = int(headers.get("Retry-After", "120"))
+        except ValueError:
+            retry_after = 120
+        cls._rate_limited_until = max(cls._rate_limited_until, time.monotonic() + min(300, max(60, retry_after)))
 
     title_selectors: tuple[str, ...] = (
         "h1.product-meta__title",
@@ -46,6 +56,9 @@ class EliteHubsScraper(BaseScraper):
 
     async def scrape(self, url: str) -> ScrapeResult:
         """Fetch and parse an EliteHubs product page."""
+        if time.monotonic() < self._rate_limited_until:
+            raise ScrapeError(f"elitehubs: in HTTP 429 cooldown for {url}")
+
         clean_url = url.split("?")[0].rstrip("/")
         handle_match = re.search(r"/products/([a-zA-Z0-9_-]+)", clean_url)
         handle = handle_match.group(1) if handle_match else ""
@@ -61,6 +74,9 @@ class EliteHubsScraper(BaseScraper):
                     headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
                 ) as client:
                     r = await client.get(js_url)
+                    if r.status_code == 429:
+                        self._record_rate_limit(r.headers)
+                        raise ScrapeError(f"elitehubs: rate limited (HTTP 429) on {js_url}")
                     if r.status_code == 200:
                         data = r.json()
                         title = data.get("title") or fallback_title
@@ -83,6 +99,8 @@ class EliteHubsScraper(BaseScraper):
                             platform=self.platform,
                             url=clean_url,
                         )
+            except ScrapeError:
+                raise
             except Exception as exc:
                 logger.debug("[elitehubs] .js endpoint failed: %s; falling back to .json/HTML", exc)
 
@@ -96,6 +114,9 @@ class EliteHubsScraper(BaseScraper):
                     headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
                 ) as client:
                     r = await client.get(json_url)
+                    if r.status_code == 429:
+                        self._record_rate_limit(r.headers)
+                        raise ScrapeError(f"elitehubs: rate limited (HTTP 429) on {json_url}")
                     if r.status_code == 200:
                         prod = r.json().get("product", {})
                         title = prod.get("title") or fallback_title
@@ -109,6 +130,8 @@ class EliteHubsScraper(BaseScraper):
                             platform=self.platform,
                             url=clean_url,
                         )
+            except ScrapeError:
+                raise
             except Exception as exc:
                 logger.debug("[elitehubs] .json endpoint failed: %s; falling back to HTML", exc)
 

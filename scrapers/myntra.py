@@ -15,7 +15,7 @@ from urllib.parse import quote_plus
 from bs4 import BeautifulSoup
 from playwright.async_api import async_playwright
 
-from .base import BaseScraper, ScrapeResult
+from .base import BaseScraper, ScrapeResult, get_browser_semaphore, launch_chromium
 
 logger = logging.getLogger(__name__)
 
@@ -141,26 +141,33 @@ class MyntraScraper(BaseScraper):
         except Exception as curl_exc:
             logger.debug("[myntra] curl_cffi extraction error: %s", curl_exc)
 
-        # Method 2: Playwright fallback (local non-CI only)
+        # Method 2: Playwright fallback (local non-CI only, serialized via browser semaphore)
         if not (os.getenv("CI") or os.getenv("GITHUB_ACTIONS") or os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME")):
             try:
-                async with async_playwright() as p:
-                    browser = await p.chromium.launch(
-                        channel="chrome",
-                        headless=self.config.headless,
-                        args=["--disable-blink-features=AutomationControlled", "--no-sandbox"],
-                    )
-                    context = await browser.new_context(
-                        user_agent=self._random_user_agent(),
-                        locale="en-IN",
-                        timezone_id="Asia/Kolkata",
-                    )
-                    page = await context.new_page()
-                    await page.goto(url, wait_until="domcontentloaded", timeout=25000)
-                    await page.wait_for_timeout(3500)
-                    html = await page.content()
-                    await context.close()
-                    await browser.close()
+                async with get_browser_semaphore():
+                    async with async_playwright() as p:
+                        browser = await launch_chromium(p, headless=self.config.headless)
+                        context = None
+                        try:
+                            context = await browser.new_context(
+                                user_agent=self._random_user_agent(),
+                                locale="en-IN",
+                                timezone_id="Asia/Kolkata",
+                            )
+                            page = await context.new_page()
+                            await page.goto(url, wait_until="domcontentloaded", timeout=25000)
+                            await page.wait_for_timeout(3500)
+                            html = await page.content()
+                        finally:
+                            if context is not None:
+                                try:
+                                    await context.close()
+                                except Exception:
+                                    pass
+                            try:
+                                await browser.close()
+                            except Exception:
+                                pass
 
                     soup = BeautifulSoup(html, "html.parser")
                     cards = soup.select("li.product-base, div.product-base")

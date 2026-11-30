@@ -68,6 +68,7 @@ def guard_supabase_sync():
         return False
 
     with patch.object(rail_daemon.CommuteStateStore, "_sync_to_supabase", return_value=None) as mock_sync, \
+         patch.object(rail_daemon.CommuteStateStore, "record_commute_history", return_value=None), \
          patch.object(rail_daemon.CommuteStateStore, "sync_from_supabase", _isolated_sync_from_supabase), \
          patch.object(api_index, "_sync_to_supabase", new=AsyncMock(return_value=True)), \
          patch.object(api_index, "_fetch_supabase_commute_state", new=_isolated_api_fetch):

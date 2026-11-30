@@ -19,6 +19,7 @@ from database import Database, get_database
 from notifier import Notifier
 from radar_rules import DEFAULT_RADAR_RULES, SUPERCOIN_CATEGORY_RULES, RadarRule
 from scrapers import get_scraper
+from scrapers.base import cleanup_orphan_browser_drivers
 
 logger = logging.getLogger("radar")
 
@@ -31,6 +32,7 @@ class StealRadar:
         self.db = db or get_database(config)
         self.notifier = notifier or Notifier(config)
         self.brand_validator = BrandValidator(allow_unknown=False)
+        self._scan_casio_catalog_cache: Optional[tuple[float, list[dict[str, Any]]]] = None
 
     async def init(self) -> None:
         await self.db.initialize()
@@ -153,8 +155,17 @@ class StealRadar:
                                 })
                     else:
 
-                        # 2. Comprehensive Catalog & Silent Sales Scanning (sweeps all silent, promo, and clearance hubs)
-                        all_casio_deals = await casio_scraper.scan_catalog_deals(min_discount=rule.min_discount)
+                        # 2. Comprehensive Catalog & Silent Sales Scanning (deduplicated per scan_all pass)
+                        cached = self._scan_casio_catalog_cache
+                        if cached is not None and cached[0] <= rule.min_discount:
+                            all_casio_deals = [
+                                dict(d) for d in cached[1]
+                                if float(d.get("discount_percent") or 0) >= rule.min_discount
+                            ]
+                        else:
+                            all_casio_deals = await casio_scraper.scan_catalog_deals(min_discount=rule.min_discount)
+                            if self._scan_casio_catalog_cache is None or rule.min_discount < self._scan_casio_catalog_cache[0]:
+                                self._scan_casio_catalog_cache = (rule.min_discount, [dict(d) for d in all_casio_deals])
                         q_lower = rule.query.lower() if rule.query else ""
                         c_raw_low = (custom_url_raw or "").lower()
                         req_kws_low = [k.lower() for k in (rule.required_keywords or [])]
@@ -418,29 +429,37 @@ class StealRadar:
 
         logger.info("Launching Universal Steal Radar across %d active rule categories...", len(rules))
 
-        for rule in rules:
-            if category_filter and category_filter.lower() not in rule.category.lower() and category_filter.lower() not in rule.name.lower():
-                continue
+        # Run lowest-min_discount Casio rules first so one scan_catalog_deals(50%) covers stricter >=70% rules
+        rules = sorted(rules, key=lambda r: (0 if "casio" in r.platforms else 1, float(r.min_discount or 0.0)))
+        self._scan_casio_catalog_cache = None
 
-            if min_discount_override is not None:
-                rule.min_discount = min_discount_override
+        try:
+            for rule in rules:
+                if category_filter and category_filter.lower() not in rule.category.lower() and category_filter.lower() not in rule.name.lower():
+                    continue
 
-            # Skip rule completely if we are isolating platforms and this rule doesn't run on any of them
-            if only_platforms and not any(p in only_platforms for p in rule.platforms):
-                continue
+                if min_discount_override is not None:
+                    rule.min_discount = min_discount_override
 
-            logger.info("Scanning [%s] %s (>= %s%% on %s)...", rule.category, rule.name, rule.min_discount, ", ".join(rule.platforms))
-            alerts_sent = await self.process_and_notify_deals(
-                rule,
-                exclude_platforms=exclude_platforms,
-                only_platforms=only_platforms,
-            )
-            total_alerts += alerts_sent
+                # Skip rule completely if we are isolating platforms and this rule doesn't run on any of them
+                if only_platforms and not any(p in only_platforms for p in rule.platforms):
+                    continue
 
-            # Polite jitter between rule categories to blend in naturally (bypassed in serverless to save CPU)
-            import os
-            if not (os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME")):
-                await asyncio.sleep(random.uniform(1.0, 2.5))
+                logger.info("Scanning [%s] %s (>= %s%% on %s)...", rule.category, rule.name, rule.min_discount, ", ".join(rule.platforms))
+                alerts_sent = await self.process_and_notify_deals(
+                    rule,
+                    exclude_platforms=exclude_platforms,
+                    only_platforms=only_platforms,
+                )
+                total_alerts += alerts_sent
+
+                # Polite jitter between rule categories to blend in naturally (bypassed in serverless to save CPU)
+                import os
+                if not (os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME")):
+                    await asyncio.sleep(random.uniform(1.0, 2.5))
+        finally:
+            self._scan_casio_catalog_cache = None
+            cleanup_orphan_browser_drivers()
 
         logger.info("Radar scan complete. Dispatched %d new alert(s).", total_alerts)
         return total_alerts

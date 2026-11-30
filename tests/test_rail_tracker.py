@@ -3628,6 +3628,66 @@ def test_morning_tracking_allowed_after_0645_prompt(tmp_path):
         assert daemon.store.state_data["morning_step_out_time"] == "08:39"
 
 
+def test_morning_milestone_syncs_delay_and_throttles_gradual_creep(tmp_path):
+    """Milestone trigger syncs last_delay_reported (no 2s duplicate alert) and <5m / cooldown creep is suppressed."""
+    store = rail_daemon.CommuteStateStore(file_path=str(tmp_path / "morning_throttle.json"))
+    store.state_data["date"] = "2026-11-30"
+    store.state_data["state"] = rail_daemon.STATE_MORNING_TRACKING
+    store.state_data["morning_train"] = "16212"
+    store.state_data["last_delay_reported"] = 40
+    store.state_data["last_morning_delay_alert_time"] = "08:47"
+
+    daemon = rail_daemon.RailDaemon(store=store)
+    daemon.bot.send_message = MagicMock()
+    daemon.store._sync_to_supabase = MagicMock()
+
+    weekday_morning = datetime(2026, 11, 30, 8, 50, 0, tzinfo=rail_daemon.IST_TZ)
+    scan_mock = {
+        "options": [
+            {
+                "train_no": "16212",
+                "train_name": "Salem - Yesvantpur Express",
+                "projected_departure": "09:04",
+                "step_out_time": "08:54",
+                "dest_eta": "09:51",
+                "desk_eta": "10:21",
+                "delay_mins": 44,
+                "status": "VIABLE",
+                "current_location": "KELAMANGALAM (KMLM)",
+            }
+        ],
+        "recommended_train": {"train_no": "16212", "train_name": "Salem - Yesvantpur Express", "status": "VIABLE"},
+        "rake_turnaround": {"incoming_rake_train": "66595", "rake_current_station": "BNC", "rake_current_station_name": "BENGALURU CANT", "rake_delay_mins": 0},
+        "statuses": {
+            "16212": {
+                "train_no": "16212",
+                "current_station": "KMLM",
+                "delay_minutes": 44,
+                "stations": [{"code": "KMLM", "has_arrived": True, "has_departed": False}],
+            }
+        },
+    }
+
+    with patch("rail_tracker.scan_morning_commute_options", return_value=scan_mock):
+        daemon.handle_morning_tracking("08:50", now=weekday_morning)
+        # Only 1 message sent (milestone), NOT a second Platform Delay Update in the same step
+        assert daemon.bot.send_message.call_count == 1
+        assert store.state_data["morning_milestone_fired"] is True
+        assert store.state_data["last_delay_reported"] == 44
+
+        # Next poll 2 mins later with +5m shift (44 -> 49) still inside 5m cooldown -> suppressed
+        daemon.bot.send_message.reset_mock()
+        scan_mock["options"][0]["delay_mins"] = 49
+        daemon.handle_morning_tracking("08:52", now=datetime(2026, 11, 30, 8, 52, 0, tzinfo=rail_daemon.IST_TZ))
+        assert not daemon.bot.send_message.called
+
+        # After 5+ mins elapsed AND >=5m shift -> Platform Delay Update fires cleanly
+        scan_mock["options"][0]["delay_mins"] = 50
+        daemon.handle_morning_tracking("08:56", now=datetime(2026, 11, 30, 8, 56, 0, tzinfo=rail_daemon.IST_TZ))
+        assert daemon.bot.send_message.call_count == 1
+        assert "Platform Delay Update" in daemon.bot.send_message.call_args[0][0]
+
+
 
 
 

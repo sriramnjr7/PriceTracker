@@ -16,7 +16,7 @@ from urllib.parse import quote_plus
 from bs4 import BeautifulSoup
 from playwright.async_api import async_playwright
 
-from .base import BaseScraper, ScrapeResult
+from .base import BaseScraper, ScrapeResult, get_browser_semaphore, launch_chromium
 
 logger = logging.getLogger(__name__)
 
@@ -568,7 +568,8 @@ class FlipkartScraper(BaseScraper):
                             return r.text
             except Exception as exc:
                 logger.debug("[flipkart] curl_cffi mobile fetch attempt %s failed: %s", attempt + 1, exc)
-            await self._polite_delay(backoff=attempt + 1)
+            if attempt + 1 < self.config.retries:
+                await self._polite_delay(backoff=attempt + 1)
 
         # 2. Try Desktop User Agent
         for attempt in range(self.config.retries):
@@ -587,7 +588,8 @@ class FlipkartScraper(BaseScraper):
                             return r.text
             except Exception as exc:
                 logger.debug("[flipkart] curl_cffi desktop fetch attempt %s failed: %s", attempt + 1, exc)
-            await self._polite_delay(backoff=attempt + 1)
+            if attempt + 1 < self.config.retries:
+                await self._polite_delay(backoff=attempt + 1)
 
         # 3. Fallback to BaseScraper static fetch (Scrapling / httpx)
         return await super()._static_fetch(url)
@@ -598,30 +600,20 @@ class FlipkartScraper(BaseScraper):
             logger.debug("[flipkart] Skipping Playwright fetch in CI/serverless environment")
             return None
 
-        for attempt in range(self.config.retries):
+        async with get_browser_semaphore():
             try:
                 from playwright.async_api import async_playwright
                 async with async_playwright() as p:
+                    browser = await launch_chromium(p, headless=self.config.headless)
+                    context = None
                     try:
-                        browser = await p.chromium.launch(
-                            channel="chrome",
-                            headless=self.config.headless,
-                            args=["--disable-blink-features=AutomationControlled", "--no-sandbox"],
+                        context = await browser.new_context(
+                            user_agent=self._random_user_agent(),
+                            locale="en-IN",
+                            timezone_id="Asia/Kolkata",
+                            viewport={"width": 1366, "height": 900},
                         )
-                    except Exception:
-                        browser = await p.chromium.launch(
-                            headless=self.config.headless,
-                            args=["--disable-blink-features=AutomationControlled", "--no-sandbox"],
-                        )
-
-                    context = await browser.new_context(
-                        user_agent=self._random_user_agent(),
-                        locale="en-IN",
-                        timezone_id="Asia/Kolkata",
-                        viewport={"width": 1366, "height": 900},
-                    )
-                    page = await context.new_page()
-                    try:
+                        page = await context.new_page()
                         await page.goto(url, wait_until="domcontentloaded", timeout=25000)
                         await page.wait_for_timeout(1000)
 
@@ -640,11 +632,17 @@ class FlipkartScraper(BaseScraper):
 
                         return await page.content()
                     finally:
-                        await context.close()
-                        await browser.close()
+                        if context is not None:
+                            try:
+                                await context.close()
+                            except Exception:
+                                pass
+                        try:
+                            await browser.close()
+                        except Exception:
+                            pass
             except Exception as exc:
                 logger.warning("[flipkart] js_fetch error on %s: %s", url, exc)
-            await self._polite_delay(backoff=attempt + 1)
         return None
 
     async def scan_deals(
@@ -694,32 +692,33 @@ class FlipkartScraper(BaseScraper):
 
         if not cards and not (os.getenv("CI") or os.getenv("GITHUB_ACTIONS") or os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME")):
             try:
-                async with async_playwright() as p:
-                    try:
-                        browser = await p.chromium.launch(
-                            channel="chrome",
-                            headless=self.config.headless,
-                            args=["--disable-blink-features=AutomationControlled", "--no-sandbox"],
-                        )
-                    except Exception:
-                        browser = await p.chromium.launch(
-                            headless=self.config.headless,
-                            args=["--disable-blink-features=AutomationControlled", "--no-sandbox"],
-                        )
-                    context = await browser.new_context(
-                        user_agent=self._random_user_agent(),
-                        locale="en-IN",
-                        timezone_id="Asia/Kolkata",
-                    )
-                    page = await context.new_page()
-                    await page.goto(url, wait_until="domcontentloaded", timeout=25000)
-                    await page.wait_for_timeout(2000)
-                    html = await page.content()
-                    await context.close()
-                    await browser.close()
+                async with get_browser_semaphore():
+                    async with async_playwright() as p:
+                        browser = await launch_chromium(p, headless=self.config.headless)
+                        context = None
+                        try:
+                            context = await browser.new_context(
+                                user_agent=self._random_user_agent(),
+                                locale="en-IN",
+                                timezone_id="Asia/Kolkata",
+                            )
+                            page = await context.new_page()
+                            await page.goto(url, wait_until="domcontentloaded", timeout=25000)
+                            await page.wait_for_timeout(2000)
+                            html = await page.content()
+                        finally:
+                            if context is not None:
+                                try:
+                                    await context.close()
+                                except Exception:
+                                    pass
+                            try:
+                                await browser.close()
+                            except Exception:
+                                pass
 
-                    soup = BeautifulSoup(html, "html.parser")
-                    cards = soup.select("div[data-id]")
+                        soup = BeautifulSoup(html, "html.parser")
+                        cards = soup.select("div[data-id]")
             except Exception as pw_exc:
                 logger.debug("[flipkart] Playwright search fallback error: %s", pw_exc)
 

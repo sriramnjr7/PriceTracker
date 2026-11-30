@@ -10,7 +10,7 @@ import re
 from typing import Any, List, Optional
 from bs4 import BeautifulSoup
 from playwright.async_api import async_playwright
-from .base import BaseScraper, ScrapeResult
+from .base import BaseScraper, ScrapeResult, get_browser_semaphore, launch_chromium
 
 
 class ZeptoScraper(BaseScraper):
@@ -120,36 +120,43 @@ class ZeptoScraper(BaseScraper):
         negative_set = [k.lower() for k in (negative_keywords or [])]
 
         try:
-            async with async_playwright() as p:
-                browser = await p.chromium.launch(
-                    channel="chrome",
-                    headless=self.config.headless,
-                    args=["--disable-blink-features=AutomationControlled", "--no-sandbox"],
-                )
-                context = await browser.new_context(
-                    user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
-                    locale="en-IN",
-                    geolocation={"latitude": loc["lat"], "longitude": loc["lon"]},
-                    permissions=["geolocation"],
-                )
-                page = await context.new_page()
-                await page.goto("https://www.zeptonow.com/", wait_until="domcontentloaded")
-                await page.wait_for_timeout(2500)
-                
-                # Dismiss location modal if shown
-                btn = await page.query_selector("button:has-text('Select Location'), button:has-text('Enable Location'), button:has-text('Allow')")
-                if btn:
+            async with get_browser_semaphore():
+                async with async_playwright() as p:
+                    browser = await launch_chromium(p, headless=self.config.headless)
+                    context = None
                     try:
-                        await btn.click()
-                        await page.wait_for_timeout(1500)
-                    except Exception:
-                        pass
+                        context = await browser.new_context(
+                            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+                            locale="en-IN",
+                            geolocation={"latitude": loc["lat"], "longitude": loc["lon"]},
+                            permissions=["geolocation"],
+                        )
+                        page = await context.new_page()
+                        await page.goto("https://www.zeptonow.com/", wait_until="domcontentloaded")
+                        await page.wait_for_timeout(2500)
 
-                await page.goto(url, wait_until="domcontentloaded")
-                await page.wait_for_timeout(3500)
-                soup = BeautifulSoup(await page.content(), "html.parser")
-                await context.close()
-                await browser.close()
+                        # Dismiss location modal if shown
+                        btn = await page.query_selector("button:has-text('Select Location'), button:has-text('Enable Location'), button:has-text('Allow')")
+                        if btn:
+                            try:
+                                await btn.click()
+                                await page.wait_for_timeout(1500)
+                            except Exception:
+                                pass
+
+                        await page.goto(url, wait_until="domcontentloaded")
+                        await page.wait_for_timeout(3500)
+                        soup = BeautifulSoup(await page.content(), "html.parser")
+                    finally:
+                        if context is not None:
+                            try:
+                                await context.close()
+                            except Exception:
+                                pass
+                        try:
+                            await browser.close()
+                        except Exception:
+                            pass
 
                 # Robust card detection: include anchors with /pn/
                 cards = soup.select("[data-testid*='product-card'], div[class*='ProductCard'], a[href*='/pn/']")

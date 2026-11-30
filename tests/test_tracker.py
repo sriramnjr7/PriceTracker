@@ -1,5 +1,6 @@
 """Unit tests for the monitoring & threshold evaluation engine (tracker.py)."""
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from config import Settings
@@ -272,5 +273,45 @@ async def test_check_product_oos_refreshes_stale_last_checked(mock_db, mock_noti
         mock_db.update_last_checked.reset_mock()
         await tracker.check_product(fresh_oos)
         mock_db.update_last_checked.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_run_once_skips_last_checked_spam_on_fresh_timeout_or_enomem(mock_db, mock_notifier):
+    """Failing products that were recently checked (<30m) or hit BlockingIOError must not stamp fake fresh timestamps."""
+    from datetime import datetime, timedelta, timezone
+    from run_247_radar import _is_shippable_log_line
+
+    fresh_ts = (datetime.now(timezone.utc) - timedelta(minutes=4)).isoformat()
+    stale_ts = (datetime.now(timezone.utc) - timedelta(minutes=45)).isoformat()
+
+    p_fresh = Product(
+        id=201, url="https://www.amazon.in/dp/B0001", platform="amazon", title="Fresh",
+        initial_price=1000.0, current_price=None, target_price=500.0, percentage_drop_target=None,
+        last_checked=fresh_ts, is_active=True, last_notified_price=None,
+    )
+    p_stale = Product(
+        id=202, url="https://www.amazon.in/dp/B0002", platform="amazon", title="Stale",
+        initial_price=1000.0, current_price=None, target_price=500.0, percentage_drop_target=None,
+        last_checked=stale_ts, is_active=True, last_notified_price=None,
+    )
+
+    mock_db.get_products = AsyncMock(return_value=[p_fresh, p_stale])
+    tracker = Tracker(mock_db, mock_notifier)
+
+    # 1. TimeoutError refreshes only stale item (>=30m), not fresh item
+    with patch.object(tracker, "check_product", side_effect=asyncio.TimeoutError()):
+        await tracker.run_once()
+        mock_db.update_last_checked.assert_awaited_once_with(202)
+
+    # 2. BlockingIOError never masks outage by refreshing timestamps
+    mock_db.update_last_checked.reset_mock()
+    with patch.object(tracker, "check_product", side_effect=BlockingIOError(11, "Resource unavailable")):
+        await tracker.run_once()
+        mock_db.update_last_checked.assert_not_called()
+
+    # 3. Log shipper drops noisy httpx 200 OK transport lines while keeping warnings/429s
+    assert _is_shippable_log_line('2026-11-30 [INFO] httpx: HTTP Request: GET https://x "HTTP/1.1 200 OK"', "httpx") is False
+    assert _is_shippable_log_line('2026-11-30 [INFO] httpx: HTTP Request: GET https://x "HTTP/1.1 429 Too Many Requests"', "httpx") is True
+
 
 
