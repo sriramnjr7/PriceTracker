@@ -528,8 +528,14 @@ class BaseScraper(ABC):
     # ---------------------------------------------------------------- JS fetch
     async def _js_fetch(self, url: str) -> Optional[str]:
         """Render page in headless browser using a single shared Semaphore(1) on constrained VMs."""
-        if os.getenv("CI") or os.getenv("GITHUB_ACTIONS") or os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME"):
-            logger.debug("[%s] Skipping headless browser fetch in CI/serverless environment", self.platform)
+        if (
+            os.getenv("CI")
+            or os.getenv("GITHUB_ACTIONS")
+            or os.getenv("VERCEL")
+            or os.getenv("AWS_LAMBDA_FUNCTION_NAME")
+            or os.getenv("DISABLE_BROWSER_FALLBACK", "").strip().lower() in ("1", "true", "yes")
+        ):
+            logger.debug("[%s] Skipping headless browser fetch (CI/serverless/disabled env)", self.platform)
             return None
 
         js_timeout_ms = min(15000, int(self.config.request_timeout * 1000))

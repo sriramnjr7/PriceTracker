@@ -126,12 +126,35 @@ CREATE TABLE IF NOT EXISTS commute_daily_state (
     evening_milestone_fired BOOLEAN DEFAULT FALSE,
     evening_status          TEXT DEFAULT 'ACTIVE',
     alerts_enabled          BOOLEAN DEFAULT TRUE,
+    live_snapshot           JSONB,
     notes                   TEXT,
     last_updated            TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 -- Idempotent column additions for existing schema upgrades
 ALTER TABLE commute_daily_state ADD COLUMN IF NOT EXISTS alerts_enabled BOOLEAN DEFAULT TRUE;
+ALTER TABLE commute_daily_state ADD COLUMN IF NOT EXISTS live_snapshot JSONB;
+
+-- Chronological Audit Timeline for @SriTrainBot Telegram Commands & Push Alerts
+CREATE TABLE IF NOT EXISTS commute_telegram_logs (
+    id              BIGSERIAL PRIMARY KEY,
+    date            DATE NOT NULL,
+    direction       TEXT NOT NULL, -- 'IN' or 'OUT'
+    event_type      TEXT NOT NULL, -- 'command', 'keyword', 'callback_query', 'alert', 'reply', 'message'
+    chat_id         TEXT,
+    message_id      BIGINT,
+    command         TEXT,
+    callback_data   TEXT,
+    train_no        TEXT,
+    delivery_status TEXT DEFAULT 'OK',
+    text_preview    TEXT NOT NULL,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_commute_telegram_logs_date ON commute_telegram_logs(date DESC, id DESC);
+ALTER TABLE commute_telegram_logs ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Allow public read/write on commute_telegram_logs" ON commute_telegram_logs;
+CREATE POLICY "Allow public read/write on commute_telegram_logs" ON commute_telegram_logs FOR ALL USING (true) WITH CHECK (true);
 
 -- Historic Commute Rides & Performance
 CREATE TABLE IF NOT EXISTS commute_history (

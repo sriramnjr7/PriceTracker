@@ -3688,6 +3688,165 @@ def test_morning_milestone_syncs_delay_and_throttles_gradual_creep(tmp_path):
         assert "Platform Delay Update" in daemon.bot.send_message.call_args[0][0]
 
 
+def test_propagate_downstream_etas_prevents_backward_times():
+    """Downstream unreached stations stay monotonically ordered and reflect upstream delay."""
+    stations = [
+        {
+            "code": "HEB",
+            "sta": "10:10",
+            "std": "10:11",
+            "eta": "10:51",
+            "etd": "10:52",
+            "has_arrived": True,
+            "has_departed": True,
+            "delay_arr": 41,
+            "delay_dep": 41,
+            "effective_delay": 41,
+        },
+        {
+            "code": "LOGH",
+            "sta": "10:15",
+            "std": "10:16",
+            "eta": "10:25",
+            "etd": "10:26",
+            "has_arrived": False,
+            "has_departed": False,
+            "delay_arr": 10,
+            "delay_dep": 10,
+            "effective_delay": 10,
+        },
+    ]
+    out = rail_tracker._propagate_downstream_etas(stations, default_delay=41)
+    assert out[0]["etd"] == "10:52"
+    assert rail_tracker.minutes_difference("10:52", out[1]["eta"]) > 0
+    assert out[1]["effective_delay"] >= 40
+    assert rail_tracker.minutes_difference(out[1]["eta"], out[1]["etd"]) >= 1
+
+
+def test_watchdog_per_train_circuit_isolation():
+    """Failing one train trips only that train's circuit breaker without blocking sibling trains."""
+    wd = rail_tracker.RailWatchdog(failure_threshold=2, circuit_cooldown_seconds=60.0)
+    wd.record_failure("66596", "HTTP 503 #1")
+    wd.record_failure("66596", "HTTP 503 #2")
+
+    assert wd.is_circuit_open("66596") is True
+    assert wd.is_circuit_open("16212") is False
+    assert wd.is_train_alerted("66596") is True
+    assert wd.is_train_alerted("16212") is False
+
+    wd.record_success("66596")
+    assert wd.is_circuit_open("66596") is False
+
+
+def test_record_commute_history_uses_scheduled_dep_and_reconcile_mode(tmp_path):
+    """record_commute_history populates scheduled_dep/actual_arr/duration and WFH/Bike reconciles mode."""
+    store = rail_daemon.CommuteStateStore(file_path=str(tmp_path / "hist_store.json"))
+    store.state_data["date"] = "2026-12-07"
+    store.state_data["morning_step_out_time"] = "08:25"
+    store.state_data["morning_projected_dep"] = "08:35"
+
+    captured_requests = []
+
+    class _FakeResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return b"[]"
+
+    def _fake_urlopen(req, timeout=5):
+        captured_requests.append((req.get_method(), req.full_url, json.loads(req.data.decode("utf-8"))))
+        return _FakeResp()
+
+    with patch.object(rail_daemon, "SUPABASE_URL", "https://example.supabase.co"), \
+         patch.object(rail_daemon, "SUPABASE_KEY", "test-key"), \
+         patch.object(rail_daemon.urllib.request, "urlopen", side_effect=_fake_urlopen):
+        store.record_commute_history("MORNING", "16212", delay_mins=15)
+        store.reconcile_commute_history_mode("MORNING", "WFH")
+
+    assert len(captured_requests) == 2
+    post_method, post_url, post_body = captured_requests[0]
+    assert post_method == "POST"
+    assert "/rest/v1/commute_history" in post_url
+    assert post_body["scheduled_dep"] == "08:20"
+    assert post_body["scheduled_arr"] == "09:07"
+    assert post_body["actual_arr"] == "09:22"
+    assert post_body["door_to_door_duration_mins"] == 87
+
+    patch_method, patch_url, patch_body = captured_requests[1]
+    assert patch_method == "PATCH"
+    assert "direction=eq.MORNING" in patch_url
+    assert patch_body == {"mode": "WFH"}
+
+
+def test_handle_telegram_update_and_live_snapshot(tmp_path):
+    """Unified handle_telegram_update processes commands/callbacks with audit logs; _capture_live_snapshot compacts raw blobs."""
+    store = rail_daemon.CommuteStateStore(file_path=str(tmp_path / "tg_snap.json"))
+    daemon = rail_daemon.RailDaemon(store=store)
+    daemon.bot.send_message = MagicMock()
+    daemon.bot.answer_callback = MagicMock()
+
+    daemon._capture_live_snapshot(
+        "MORNING",
+        "16212",
+        {
+            "train_no": "16212",
+            "train_name": "Salem Express",
+            "current_station": "KMLM",
+            "delay_minutes": 15,
+            "is_delayed": True,
+            "stations": [{"code": "HSRA", "sta": "08:18", "std": "08:20", "delay_mins": 15}],
+            "raw": {"large": "ignored"},
+        },
+        [{"train_no": "16212", "delay_mins": 15, "projected_departure": "08:35"}],
+    )
+    snap = store.state_data["live_snapshot"]
+    assert snap["train_no"] == "16212"
+    assert snap["delay_minutes"] == 15
+    assert "raw" not in snap
+    assert snap["stations"][0]["code"] == "HSRA"
+
+    with patch.object(store, "log_telegram_event") as mock_log:
+        handled_cmd = daemon.handle_telegram_update({
+            "update_id": 501,
+            "message": {"message_id": 11, "text": "/status", "chat": {"id": "999"}},
+        })
+        assert handled_cmd is True
+        mock_log.assert_called_once()
+        assert mock_log.call_args[0][:2] == ("IN", "command")
+        assert mock_log.call_args[1]["command"] == "/status"
+
+        mock_log.reset_mock()
+        handled_cb = daemon.handle_telegram_update({
+            "update_id": 502,
+            "callback_query": {"id": "cb1", "data": "track:16232", "message": {"message_id": 12, "chat": {"id": "999"}}},
+        })
+        assert handled_cb is True
+        assert store.state_data["evening_train"] == "16232"
+        assert mock_log.call_args[0][:2] == ("IN", "callback_query")
+
+
+def test_evening_poll_interval_completed_and_leave_desk_proximity(tmp_path):
+    """Completed evening runs enter standby and late evening trains don't spin at 30s hours early."""
+    store = rail_daemon.CommuteStateStore(file_path=str(tmp_path / "ev_poll.json"))
+    daemon = rail_daemon.RailDaemon(store=store)
+    store.state_data["state"] = rail_daemon.STATE_EVENING_TRACKING
+    store.state_data["evening_train"] = "16236"
+    store.state_data.pop("evening_leave_desk_time", None)
+    store.state_data["evening_completed"] = False
+
+    # 18:35 for 21:25 departure is nearly 3 hours out -> approach (60s), not critical (30s)
+    assert daemon.determine_poll_interval("18:35") == rail_daemon.POLL_TIER_APPROACH
+    # 21:10 is within -35..30 mins of 21:25 -> critical (30s)
+    assert daemon.determine_poll_interval("21:10") == rail_daemon.POLL_TIER_CRITICAL
+    # Once completed -> standby (900s)
+    store.state_data["evening_completed"] = True
+    assert daemon.determine_poll_interval("21:10") == rail_daemon.POLL_TIER_STANDBY
+
+
 
 
 

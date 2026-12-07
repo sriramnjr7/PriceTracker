@@ -91,21 +91,22 @@ RailRadar is a mission-critical, autonomous rail commute tracking and recommenda
 
 ### Morning Corridor (Hosur &rarr; BLRR / CRLM)
 
-| Train No | Train Name | Scheduled Hosur | Historical Mean Delay | Typical Hosur Dep | BLRR Arr | Desk ETA | Recommendation Status |
+| Train No | Train Name | Scheduled Hosur | Destination | Typical Hosur Dep | BLRR Arr | Desk ETA | Recommendation Status |
 |:---:|:---|:---:|:---:|:---:|:---:|:---:|:---|
-| **16212** | **Salem &rarr; Yesvantpur Exp** | 08:20 AM | +34.1 min | **~08:54 AM** | **~09:54 AM** | **~10:24 AM** | **#1 RECOMMENDED (Max-Sleep)** |
-| **66596** | **Hosur &rarr; Yesvantpur MEMU** | 08:25 AM | +1.4 min | ~08:26 AM | ~09:08 AM | ~09:38 AM | Backup #1 (Incoming Rake 66595) |
-| **06278** | **Dharmapuri &rarr; SBC MEMU** | 07:07 AM | +2.8 min | ~07:10 AM | ~07:51 AM | ~08:21 AM | Early Fallback (Severe Delays) |
+| **66584** | **Dharmapuri &rarr; KSR Bengaluru MEMU** | 07:07 AM | BLRR | ~07:10 AM | ~07:53 AM | ~08:23 AM | Early Fallback (Frequent Delays) |
+| **16212** | **Salem &rarr; Yesvantpur Express** | 08:20 AM | BLRR | ~08:35&ndash;08:54 AM | ~09:22&ndash;09:54 AM | ~09:52&ndash;10:24 AM | **#1 Max-Sleep Candidate** |
+| **66596** | **Hosur &rarr; Yesvantpur MEMU** | 08:25 AM | BLRR | ~08:25&ndash;08:30 AM | ~09:16 AM | ~09:46 AM | **Primary Daily MEMU (Rake 66595)** |
 
-### Evening Corridor (CRLM / BLRR &rarr; Hosur)
+### Evening Corridor (BLRR / CRLM &rarr; Hosur)
 
-| Train No | Train Name | CRLM Dep | BLRR Dep | Hosur Arr | Rapido Leave Desk | Transit Type |
+| Train No | Train Name | Boarding Stn | Boarding Dep | Hosur Arr | Leave Desk | Notes |
 |:---:|:---|:---:|:---:|:---:|:---:|:---|
-| **16211** | **Yesvantpur &rarr; Salem Exp** | 16:35 | 16:44 | ~17:35 | 16:05 (CRLM) / 16:15 (BLRR) | Early Evening Express |
-| **66585** | **BNC &rarr; Hosur MEMU** | 18:35 | 18:42 | ~19:30 | 18:05 (CRLM) / 18:15 (BLRR) | **Primary Evening MEMU** |
-| **06277** | **SBC &rarr; Dharmapuri MEMU** | 19:15 | 19:23 | ~20:08 | 18:45 (CRLM) / 18:55 (BLRR) | Late Evening MEMU |
-| **12677** | **Intercity Superfast** | 20:15 | *Passes* | ~21:05 | 19:45 (CRLM) | Night Superfast |
-| **11013** | **LTT &rarr; Coimbatore Exp** | 22:00 | *Passes* | ~22:50 | 21:30 (CRLM) | Late Night Express |
+| **66585** | **BYPL &rarr; Hosur MEMU** | `BLRR` | 15:48 | ~16:40 | 15:23 | Early MEMU (`BYPL` milestone) |
+| **16211** | **Yesvantpur &rarr; Salem Exp** | `BLRR` | 16:36 | ~17:19 | 16:16 | Early Express (`BAND` milestone) |
+| **66583** | **BNC &rarr; Hosur MEMU** | `BLRR` | 19:00 | ~19:50 | 18:35 | Early Shift MEMU (`BYPL` milestone) |
+| **16232** | **Mailaduturai Express** | `CRLM` | 19:35 | ~20:20 | 19:10 | **Default Evening Express (`BNC` milestone)** |
+| **16527** | **Yesvantpur &rarr; Kannur Exp** | `CRLM` | 20:45 | ~21:30 | 20:20 | Night Express |
+| **16236** | **Tuticorin Express** | `CRLM` | 21:50 | ~22:35 | 21:25 | Late Night Express |
 
 ---
 
@@ -163,10 +164,10 @@ Monte Carlo Simulation Results (N = 10,000 Days):
                        ▼                               ▼
 ┌──────────────────────────────┐              ┌───────────────────────────────┐
 │       rail_daemon.py         │              │          api/index.py         │
-│  • 7-State Commute Machine   │              │  • Fast JSON API for UI       │
-│  • 4-Tier Adaptive Polling   │              │  • /api/rail/status           │
-│  • 14-Command Telegram Bot   │              │  • /api/rail/history          │
-│  • Watchdog Fail-Safes       │              │  • /api/rail/action           │
+│  • State Machine + Snapshots │              │  • /api/rail/status (?force=1)│
+│  • 4-Tier Adaptive Polling   │              │  • /api/rail/history (Live DB)│
+│  • handle_telegram_update()  │              │  • /api/rail/action & /logs   │
+│  • Per-Train Watchdog Guard  │              │  • /api/rail/telegram (Opt-in)│
 └──────────────┬───────────────┘              └───────────────┬───────────────┘
                │                                              │
                ▼                                              ▼
@@ -289,6 +290,11 @@ The bot operates on dedicated token loaded from `TRAIN_BOT_TOKEN` or `RAIL_TELEG
 - **User:** `ubuntu`
 - **Systemd Service:** `railradar.service` (Isolated alongside `pricetracker.service`)
 
+### Low-RAM Oracle VM Tuning & Opt-In Telegram Webhook
+- Set `DISABLE_BROWSER_FALLBACK=1` on low-RAM VMs (`<1.5 GB`) so the PriceTracker scraper never spawns headless Chromium during stealth fallback.
+- `@SriTrainBot` runs in VM long-polling mode by default (`getUpdates`). To switch to serverless Vercel webhook mode (e.g. during VM maintenance), run `GET /api/rail/set-webhook` with optional `RAIL_WEBHOOK_SECRET` configured (and call `?disable=true` before resuming VM polling).
+- Live telemetry snapshots (`live_snapshot JSONB`) and Telegram audit events (`commute_telegram_logs`) require applying the idempotent migration statements in [`supabase_schema.sql`](supabase_schema.sql).
+
 ### Quick Operational Commands (on VM)
 ```bash
 # Check status of rail commute daemon
@@ -312,7 +318,7 @@ RailRadar maintains a comprehensive unit and integration test suite in `tests/te
 
 ```bash
 # Execute full test suite
-python -m pytest tests/test_rail_tracker.py
+python -m pytest tests/
 ```
-*Current test suite status: 31 passed, 0 failed.*
+*Verified end-to-end suite across rail tracker, scrapers, serverless APIs, and radar logic (`tests/`).*
 

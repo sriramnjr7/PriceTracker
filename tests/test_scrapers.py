@@ -538,6 +538,54 @@ async def test_browser_session_lock_reaps_on_cancel_and_js_fetch_skips_playwrigh
         mock_reap.assert_called_once_with(force=True)
 
 
+@pytest.mark.asyncio
+async def test_myntra_scan_deals_accepts_brands_list_and_disable_browser_fallback(monkeypatch):
+    """Verify MyntraScraper.scan_deals handles brands=[...] keyword arg and DISABLE_BROWSER_FALLBACK skips Chromium."""
+    import json
+    from curl_cffi import requests as c_requests
+
+    myntra = MyntraScraper()
+    payload = {
+        "searchData": {
+            "results": {
+                "products": [
+                    {
+                        "brand": "Puma",
+                        "product": "Velocity Nitro",
+                        "price": 3200,
+                        "mrp": 8000,
+                        "landingPageUrl": "shoes/puma/velocity/123/buy",
+                    },
+                    {
+                        "brand": "Nike",
+                        "product": "Downshifter",
+                        "price": 1800,
+                        "mrp": 4500,
+                        "landingPageUrl": "shoes/nike/downshifter/456/buy",
+                    },
+                ]
+            }
+        }
+    }
+    html_myx = f"<html><script>window.__myx = {json.dumps(payload)};</script></html>"
+    mock_resp = MagicMock(status_code=200, text=html_myx)
+
+    with patch.object(c_requests, "get", return_value=mock_resp):
+        deals = await myntra.scan_deals(query="sneakers", min_discount=50.0, brands=["Puma"])
+        assert len(deals) == 1
+        assert deals[0]["scraped_brand"] == "Puma"
+        assert deals[0]["price"] == 3200.0
+
+    monkeypatch.setenv("DISABLE_BROWSER_FALLBACK", "1")
+    amazon = get_scraper("amazon")
+    with patch("scrapling.StealthyFetcher.async_fetch") as mock_stealth, \
+         patch("playwright.async_api.async_playwright") as mock_pw:
+        html = await amazon._js_fetch("https://www.amazon.in/dp/B0F7R82LHJ")
+        assert html is None
+        mock_stealth.assert_not_called()
+        mock_pw.assert_not_called()
+
+
 
 
 

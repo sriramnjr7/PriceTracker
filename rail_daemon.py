@@ -202,6 +202,19 @@ class TelegramClient:
 
         self.last_send_ambiguous = False
         self.last_send_error = None
+        preview = " ".join(safe_text.split())[:160]
+
+        def _audit(status_label: str, sent_msg_id: Optional[int] = None) -> None:
+            if self.store and hasattr(self.store, "log_telegram_event"):
+                self.store.log_telegram_event(
+                    direction="OUT",
+                    event_type="DIRECT_REPLY" if is_direct_reply else "PROACTIVE_ALERT",
+                    chat_id=str(target_chat),
+                    text_preview=safe_text[:1000],
+                    message_id=sent_msg_id,
+                    delivery_status=status_label,
+                )
+
         try:
             req = urllib.request.Request(
                 url,
@@ -213,12 +226,14 @@ class TelegramClient:
                 result = res.get("result")
                 msg_id = result.get("message_id") if isinstance(result, dict) else None
                 logger.info(
-                    "Telegram message dispatched (chat=%s, message_id=%s, direct=%s, len=%d)",
+                    "Telegram message dispatched (chat=%s, message_id=%s, direct=%s, len=%d, preview=%r)",
                     target_chat,
                     msg_id,
                     is_direct_reply,
                     len(safe_text),
+                    preview,
                 )
+                _audit("SENT", msg_id)
                 return result
         except urllib.error.HTTPError as http_err:
             # Fallback ONLY for HTTP 400 Bad Request entity parse error (e.g. unescaped Markdown)
@@ -237,11 +252,13 @@ class TelegramClient:
                         result = res.get("result")
                         msg_id = result.get("message_id") if isinstance(result, dict) else None
                         logger.info(
-                            "Telegram plain-text fallback dispatched (chat=%s, message_id=%s, direct=%s)",
+                            "Telegram plain-text fallback dispatched (chat=%s, message_id=%s, direct=%s, preview=%r)",
                             target_chat,
                             msg_id,
                             is_direct_reply,
+                            preview,
                         )
+                        _audit("SENT_PLAIN_FALLBACK", msg_id)
                         return result
                 except Exception as retry_exc:
                     self.last_send_error = str(retry_exc)
@@ -250,6 +267,7 @@ class TelegramClient:
             else:
                 self.last_send_error = str(http_err)
                 logger.error("HTTP error sending Telegram message: %s", http_err)
+            _audit("TIMEOUT_AMBIGUOUS" if self.last_send_ambiguous else "FAILED", None)
             if msg_hash and not self.last_send_ambiguous and hasattr(self, "_recent_dispatches"):
                 self._recent_dispatches.pop(msg_hash, None)
             return None
@@ -258,6 +276,7 @@ class TelegramClient:
             self.last_send_error = str(exc)
             self.last_send_ambiguous = isinstance(exc, TimeoutError) or "timed out" in str(exc).lower()
             logger.error("Network or timeout sending Telegram message (%s). Skipped retry to prevent duplicate dispatch.", exc)
+            _audit("TIMEOUT_AMBIGUOUS" if self.last_send_ambiguous else "FAILED", None)
             if msg_hash and not self.last_send_ambiguous and hasattr(self, "_recent_dispatches"):
                 self._recent_dispatches.pop(msg_hash, None)
             return None
@@ -366,6 +385,8 @@ class CommuteStateStore:
     def __init__(self, file_path: Optional[str] = None):
         self.file_path = file_path if file_path is not None else LOCAL_STATE_FILE
         self._alerts_col_supported: bool = True
+        self._live_snapshot_col_supported: bool = True
+        self._telegram_logs_table_supported: bool = True
         self.state_data = self._load()
 
     def _get_today_str(self) -> str:
@@ -418,11 +439,21 @@ class CommuteStateStore:
         if sync_supabase and SUPABASE_URL and SUPABASE_KEY:
             self._sync_to_supabase()
 
+    def _supabase_headers(self, prefer: Optional[str] = None) -> Dict[str, str]:
+        headers = {
+            "Content-Type": "application/json",
+            "apikey": SUPABASE_KEY or "",
+            "Authorization": f"Bearer {SUPABASE_KEY or ''}",
+        }
+        if prefer:
+            headers["Prefer"] = prefer
+        return headers
+
     def _sync_to_supabase(self) -> None:
         """Zero-polling write: called ONLY on state transitions or milestone triggers."""
         try:
             url = f"{SUPABASE_URL.rstrip('/')}/rest/v1/commute_daily_state"
-            payload = {
+            payload: Dict[str, Any] = {
                 "date": self.state_data.get("date", get_ist_now().strftime("%Y-%m-%d")),
                 "state": self.state_data.get("state", STATE_MIDDAY_STANDBY),
                 "morning_train": self.state_data.get("morning_train", rail_tracker.MORNING_TRAIN_MEMU if rail_tracker else "66596"),
@@ -434,57 +465,55 @@ class CommuteStateStore:
                 "evening_milestone_fired": bool(self.state_data.get("evening_milestone_fired", False)),
                 "evening_status": "COMPLETED" if (self.state_data.get("evening_completed", False) or self.state_data.get("evening_status") == "COMPLETED") else "ACTIVE",
                 "alerts_enabled": bool(self.state_data.get("alerts_enabled", True)),
+                "live_snapshot": self.state_data.get("live_snapshot"),
                 "notes": self.state_data.get("notes", ""),
                 "last_updated": self.state_data.get("last_updated", get_ist_now().isoformat()),
             }
             if not getattr(self, "_alerts_col_supported", True):
                 payload.pop("alerts_enabled", None)
-            req = urllib.request.Request(
-                url,
-                data=json.dumps(payload).encode("utf-8"),
-                headers={
-                    "Content-Type": "application/json",
-                    "apikey": SUPABASE_KEY,
-                    "Authorization": f"Bearer {SUPABASE_KEY}",
-                    "Prefer": "resolution=merge-duplicates",
-                },
-                method="POST",
-            )
-            try:
-                with urllib.request.urlopen(req, timeout=5) as _:
-                    logger.info("Successfully synced commute state to Supabase.")
-                    return
-            except urllib.error.HTTPError as http_err:
-                err_body = ""
+            if not getattr(self, "_live_snapshot_col_supported", True) or payload.get("live_snapshot") is None:
+                payload.pop("live_snapshot", None)
+
+            headers = self._supabase_headers(prefer="resolution=merge-duplicates")
+            for _attempt in range(3):
+                req = urllib.request.Request(
+                    url,
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers=headers,
+                    method="POST",
+                )
                 try:
-                    err_body = http_err.read().decode("utf-8")
-                except Exception:
-                    pass
-                if http_err.code == 400 and ("pgrst204" in err_body.lower() or "alerts_enabled" in err_body.lower()):
-                    if getattr(self, "_alerts_col_supported", True):
-                        logger.warning(
-                            "Supabase commute_daily_state schema cache missing alerts_enabled column (PGRST204: %s). "
-                            "Retrying upsert without alerts_enabled and suppressing repeat PGRST204 warnings.",
-                            err_body.strip(),
-                        )
-                    self._alerts_col_supported = False
-                    fallback_payload = dict(payload)
-                    fallback_payload.pop("alerts_enabled", None)
-                    fallback_req = urllib.request.Request(
-                        url,
-                        data=json.dumps(fallback_payload).encode("utf-8"),
-                        headers={
-                            "Content-Type": "application/json",
-                            "apikey": SUPABASE_KEY,
-                            "Authorization": f"Bearer {SUPABASE_KEY}",
-                            "Prefer": "resolution=merge-duplicates",
-                        },
-                        method="POST",
-                    )
-                    with urllib.request.urlopen(fallback_req, timeout=5) as _:
-                        logger.info("Successfully synced commute state to Supabase (resilient fallback without alerts_enabled).")
+                    with urllib.request.urlopen(req, timeout=5) as _:
+                        logger.info("Successfully synced commute state to Supabase.")
                         return
-                raise
+                except urllib.error.HTTPError as http_err:
+                    err_body = ""
+                    try:
+                        err_body = http_err.read().decode("utf-8")
+                    except Exception:
+                        pass
+                    err_low = err_body.lower()
+                    dropped = False
+                    if http_err.code == 400 and ("pgrst204" in err_low or "alerts_enabled" in err_low or "live_snapshot" in err_low):
+                        if "live_snapshot" in err_low and "live_snapshot" in payload:
+                            if getattr(self, "_live_snapshot_col_supported", True):
+                                logger.info("Supabase commute_daily_state missing live_snapshot column (PGRST204); omitting live_snapshot.")
+                            self._live_snapshot_col_supported = False
+                            payload.pop("live_snapshot", None)
+                            dropped = True
+                        if ("alerts_enabled" in err_low or ("pgrst204" in err_low and not dropped)) and "alerts_enabled" in payload:
+                            if getattr(self, "_alerts_col_supported", True):
+                                logger.warning(
+                                    "Supabase commute_daily_state schema cache missing alerts_enabled column (PGRST204: %s). "
+                                    "Retrying upsert without alerts_enabled and suppressing repeat PGRST204 warnings.",
+                                    err_body.strip(),
+                                )
+                            self._alerts_col_supported = False
+                            payload.pop("alerts_enabled", None)
+                            dropped = True
+                    if dropped:
+                        continue
+                    raise
         except Exception as exc:
             logger.warning("Supabase sync skipped/failed: %s", exc)
 
@@ -496,6 +525,7 @@ class CommuteStateStore:
         delay_mins: int = 0,
         scheduled_dep: str = "",
         actual_dep: str = "",
+        step_out_time: str = "",
     ) -> None:
         """Persist completed morning/evening commute metrics once per date+direction."""
         if not (SUPABASE_URL and SUPABASE_KEY):
@@ -504,39 +534,63 @@ class CommuteStateStore:
         if self.state_data.get(flag_key):
             return
         try:
-            sched = rail_tracker.CORRIDOR_SCHEDULES.get(train_no, {}) if rail_tracker else {}
-            if direction.upper() == "MORNING":
+            dir_upper = direction.upper()
+            if dir_upper == "MORNING":
                 origin = "HSRA"
                 dest = "BLRR"
-                sch_d = scheduled_dep or sched.get("hsra_dep", "")
-                act_d = actual_dep or self.state_data.get("morning_projected_dep", "")
+                orig_sta, orig_std = rail_tracker.get_scheduled_station_times(train_no, origin) if rail_tracker else ("", "")
+                dest_sta, dest_std = rail_tracker.get_scheduled_station_times(train_no, dest) if rail_tracker else ("", "")
+                sch_d = scheduled_dep or (orig_std if ":" in orig_std else orig_sta)
+                sch_a = dest_sta if ":" in dest_sta else dest_std
+                act_d = actual_dep or self.state_data.get("morning_projected_dep", "") or (
+                    rail_tracker.add_minutes_to_time(sch_d, delay_mins) if (rail_tracker and ":" in sch_d) else ""
+                )
+                act_a = rail_tracker.add_minutes_to_time(sch_a, delay_mins) if (rail_tracker and ":" in sch_a) else ""
+                start_walk = step_out_time or self.state_data.get("morning_step_out_time") or (
+                    rail_tracker.add_minutes_to_time(act_d, -rail_tracker.LEAD_TIME_HOME_HOSUR) if (rail_tracker and ":" in act_d) else ""
+                )
+                end_door = rail_tracker.add_minutes_to_time(act_a, rail_tracker.WALK_TIME_BLRR_DESK) if (rail_tracker and ":" in act_a) else ""
             else:
                 origin = "BLRR" if train_no in ("66585", "16211", "66583") else "CRLM"
                 dest = "HSRA"
-                sch_d = scheduled_dep or sched.get("blrr_dep" if origin == "BLRR" else "crlm_dep", "")
-                act_d = actual_dep or (rail_tracker.add_minutes_to_time(sch_d, delay_mins) if (rail_tracker and sch_d) else "")
+                orig_sta, orig_std = rail_tracker.get_scheduled_station_times(train_no, origin) if rail_tracker else ("", "")
+                dest_sta, dest_std = rail_tracker.get_scheduled_station_times(train_no, dest) if rail_tracker else ("", "")
+                sch_d = scheduled_dep or (orig_std if ":" in orig_std else orig_sta)
+                sch_a = dest_sta if ":" in dest_sta else dest_std
+                act_d = actual_dep or (rail_tracker.add_minutes_to_time(sch_d, delay_mins) if (rail_tracker and ":" in sch_d) else "")
+                act_a = rail_tracker.add_minutes_to_time(sch_a, delay_mins) if (rail_tracker and ":" in sch_a) else ""
+                lead = LEAD_TIME_BLRR if origin == "BLRR" else LEAD_TIME_CRLM
+                start_walk = step_out_time or self.state_data.get("evening_leave_desk_time") or (
+                    rail_tracker.add_minutes_to_time(act_d, -lead) if (rail_tracker and ":" in act_d) else ""
+                )
+                end_door = rail_tracker.add_minutes_to_time(act_a, 5) if (rail_tracker and ":" in act_a) else ""
+
+            duration_mins = None
+            if rail_tracker and ":" in str(start_walk) and ":" in str(end_door):
+                diff_d = rail_tracker.minutes_difference(start_walk, end_door)
+                if 0 < diff_d < 300:
+                    duration_mins = diff_d
 
             payload = {
                 "date": self.state_data.get("date", get_ist_now().strftime("%Y-%m-%d")),
-                "direction": direction.upper(),
+                "direction": dir_upper,
                 "train_no": train_no,
                 "origin_station": origin,
                 "dest_station": dest,
                 "scheduled_dep": sch_d or None,
                 "actual_dep": act_d or None,
                 "dep_delay_mins": int(delay_mins or 0),
+                "scheduled_arr": sch_a or None,
+                "actual_arr": act_a or None,
                 "arr_delay_mins": int(delay_mins or 0),
                 "mode": mode,
+                "door_to_door_duration_mins": duration_mins,
             }
             url = f"{SUPABASE_URL.rstrip('/')}/rest/v1/commute_history"
             req = urllib.request.Request(
                 url,
                 data=json.dumps(payload).encode("utf-8"),
-                headers={
-                    "Content-Type": "application/json",
-                    "apikey": SUPABASE_KEY,
-                    "Authorization": f"Bearer {SUPABASE_KEY}",
-                },
+                headers=self._supabase_headers(),
                 method="POST",
             )
             with urllib.request.urlopen(req, timeout=5) as _:
@@ -544,6 +598,68 @@ class CommuteStateStore:
                 logger.info("Recorded %s commute_history row for %s (%s).", direction, train_no, mode)
         except Exception as exc:
             logger.debug("commute_history insert skipped/failed: %s", exc)
+
+    def reconcile_commute_history_mode(self, direction: str, mode: str) -> None:
+        """Update today's commute_history mode if user switches to WFH/BIKE after auto-completion."""
+        if not (SUPABASE_URL and SUPABASE_KEY):
+            return
+        try:
+            today_str = self.state_data.get("date", self._get_today_str())
+            url = f"{SUPABASE_URL.rstrip('/')}/rest/v1/commute_history?date=eq.{today_str}&direction=eq.{direction.upper()}"
+            req = urllib.request.Request(
+                url,
+                data=json.dumps({"mode": mode}).encode("utf-8"),
+                headers=self._supabase_headers(prefer="return=minimal"),
+                method="PATCH",
+            )
+            with urllib.request.urlopen(req, timeout=5) as _:
+                logger.info("Reconciled %s %s commute_history mode -> %s.", today_str, direction.upper(), mode)
+        except Exception as exc:
+            logger.debug("commute_history mode reconcile skipped/failed: %s", exc)
+
+    def log_telegram_event(
+        self,
+        direction: str,
+        event_type: str,
+        chat_id: str,
+        text_preview: str,
+        message_id: Optional[int] = None,
+        command: Optional[str] = None,
+        callback_data: Optional[str] = None,
+        train_no: Optional[str] = None,
+        delivery_status: str = "OK",
+    ) -> None:
+        """Persist @SriTrainBot inbound/outbound event audit trail to Supabase commute_telegram_logs."""
+        if not (SUPABASE_URL and SUPABASE_KEY) or not getattr(self, "_telegram_logs_table_supported", True):
+            return
+        try:
+            payload = {
+                "date": self.state_data.get("date", self._get_today_str()),
+                "direction": direction.upper(),
+                "event_type": event_type,
+                "chat_id": str(chat_id or ""),
+                "message_id": message_id,
+                "command": command,
+                "callback_data": callback_data,
+                "train_no": train_no,
+                "delivery_status": delivery_status,
+                "text_preview": (text_preview or "")[:1000],
+            }
+            url = f"{SUPABASE_URL.rstrip('/')}/rest/v1/commute_telegram_logs"
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers=self._supabase_headers(prefer="return=minimal"),
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=4) as _:
+                return
+        except urllib.error.HTTPError as http_err:
+            if http_err.code in (400, 404):
+                self._telegram_logs_table_supported = False
+                logger.info("Supabase commute_telegram_logs table unavailable (HTTP %s); disabling audit DB writes.", http_err.code)
+        except Exception as exc:
+            logger.debug("Telegram audit log write skipped: %s", exc)
 
     def sync_from_supabase(self) -> bool:
         """Hydrate remote state from Supabase so dashboard toggles (/mute, /wfh, etc.) immediately update local state."""
@@ -657,6 +773,59 @@ class RailDaemon:
         self.last_sent_alert_time: float = 0.0
         self._last_morning_prompt_attempt: float = 0.0
         self._last_evening_prompt_attempt: float = 0.0
+
+    def _capture_live_snapshot(
+        self,
+        direction: str,
+        active_train: str,
+        status_dict: Optional[Dict[str, Any]],
+        options: Optional[List[Dict[str, Any]]] = None,
+    ) -> None:
+        """Persist a compact live telemetry snapshot in state_data for Vercel dashboard hydration."""
+        if not status_dict or not isinstance(status_dict, dict):
+            return
+        compact_stations = [
+            {
+                "code": s.get("code", ""),
+                "name": s.get("name", ""),
+                "sch_arr": s.get("sch_arr") or s.get("sta") or "",
+                "sch_dep": s.get("sch_dep") or s.get("std") or "",
+                "eta": s.get("eta") or "",
+                "etd": s.get("etd") or "",
+                "delay_mins": s.get("delay_mins", 0),
+                "has_arrived": bool(s.get("has_arrived")),
+                "has_departed": bool(s.get("has_departed")),
+                "platform": s.get("platform") or "",
+            }
+            for s in (status_dict.get("stations") or [])[:15]
+        ]
+        compact_options = [
+            {
+                "train_no": opt.get("train_no", ""),
+                "delay_mins": opt.get("delay_mins", 0),
+                "projected_departure": opt.get("projected_departure") or opt.get("estimated_departure") or "",
+                "step_out_time": opt.get("step_out_time") or opt.get("leave_desk_time") or "",
+                "dest_eta": opt.get("dest_eta") or opt.get("blrr_eta") or opt.get("hsra_eta") or "",
+                "desk_eta": opt.get("desk_eta") or "",
+                "status": opt.get("status", ""),
+                "source": opt.get("source", ""),
+            }
+            for opt in (options or [])[:6]
+        ]
+        self.store.state_data["live_snapshot"] = {
+            "direction": direction,
+            "train_no": str(active_train),
+            "train_name": status_dict.get("train_name", ""),
+            "current_station": status_dict.get("current_station", ""),
+            "current_station_code": status_dict.get("current_station_code", ""),
+            "delay_minutes": status_dict.get("delay_minutes", 0),
+            "is_delayed": bool(status_dict.get("is_delayed")),
+            "source": status_dict.get("source", ""),
+            "last_updated": status_dict.get("last_updated") or get_ist_now().strftime("%Y-%m-%d %H:%M IST"),
+            "captured_at_ist": get_ist_now().strftime("%H:%M IST"),
+            "stations": compact_stations,
+            "options": compact_options,
+        }
 
     # -------------------------------------------------------------------------
     # Telegram In-Line Keyboards
@@ -871,6 +1040,9 @@ class RailDaemon:
         self.store.state_data["morning_projected_dep"] = projected_dep
         self.store.state_data["morning_step_out_time"] = step_out_time
         self.store.state_data["morning_delay_mins"] = current_delay
+        active_status_raw = scan.get("statuses", {}).get(active_train)
+        if active_status_raw:
+            self._capture_live_snapshot("MORNING", active_train, active_status_raw, scan.get("options", []))
 
         # 1. Physical Milestone Step-Out Check
         # Sriram's physical milestone rule: When Train 16212 or 66584 reaches / clears Kelamangalam (KMLM),
@@ -1173,6 +1345,8 @@ class RailDaemon:
         active_opt = next((o for o in options if o.get("train_no") == active_train), None)
 
         status = (active_opt.get("live_status") if active_opt else None) or rail_tracker.get_live_train_status(active_train)
+        if status:
+            self._capture_live_snapshot("EVENING", active_train, status, options)
 
         target_station = (active_opt.get("boarding_station") if active_opt else None) or ("BLRR" if active_train in ("66585", "16211", "66583") else "CRLM")
         target_name = "Bellandur Road (BLRR)" if target_station == "BLRR" else "Carmelaram (CRLM)"
@@ -1630,14 +1804,23 @@ class RailDaemon:
         self.bot.send_message(msg, chat_id=chat_id, is_direct_reply=True)
 
     def cmd_wfh(self, chat_id: Optional[str] = None) -> None:
+        self.store.state_data["morning_completed"] = True
         self.store.transition_state(STATE_WFH, "User marked Work From Home")
+        self.store.reconcile_commute_history_mode("MORNING", "WFH")
         self.bot.send_message("🏠 Today marked as *Work From Home*. Rail tracking and step-out alarms paused for today.", chat_id=chat_id, is_direct_reply=True)
 
     def cmd_bike(self, chat_id: Optional[str] = None) -> None:
+        direction = "EVENING" if get_ist_now().strftime("%H:%M") >= "14:00" else "MORNING"
+        if direction == "EVENING":
+            self.store.state_data["evening_completed"] = True
+        else:
+            self.store.state_data["morning_completed"] = True
         self.store.transition_state(STATE_BIKE, "User commuting via Bike")
+        self.store.reconcile_commute_history_mode(direction, "BIKE")
         self.bot.send_message("🏍️ Commute mode switched to *Bike / Road*. Ride safe on Attibele / Electronic City flyover!", chat_id=chat_id, is_direct_reply=True)
 
     def cmd_stay(self, chat_id: Optional[str] = None) -> None:
+        self.store.state_data["evening_completed"] = True
         self.store.transition_state(STATE_HIBERNATION, "User staying late / Bangalore")
         self.bot.send_message("🏠 Staying late confirmed. Evening train tracking paused for tonight.", chat_id=chat_id, is_direct_reply=True)
 
@@ -1746,52 +1929,97 @@ class RailDaemon:
     # Telegram Update Polling & Inline Callback Router
     # -------------------------------------------------------------------------
 
+    def handle_telegram_update(self, u: Dict[str, Any]) -> bool:
+        """Process a single Telegram update (from long-polling or serverless webhook). Returns True if handled."""
+        if not isinstance(u, dict):
+            return False
+
+        # 1. Message command or quick keyword
+        if "message" in u:
+            msg = u["message"] or {}
+            text = msg.get("text", "")
+            chat_id = str((msg.get("chat") or {}).get("id", ""))
+            sender = (msg.get("from") or {}).get("username") or (msg.get("chat") or {}).get("first_name") or ""
+            stripped = text.strip()
+            cmd_text = None
+            kind = "command"
+            if stripped.startswith("/"):
+                cmd_text = stripped
+            elif stripped.lower() in (
+                "reached", "status", "morning", "evening", "wfh", "bike",
+                "help", "delays", "rake", "stay", "mute", "unmute", "pause", "resume",
+            ):
+                cmd_text = "/" + stripped.lower()
+                kind = "keyword"
+
+            if cmd_text:
+                parts = cmd_text.split()
+                cmd_train = parts[1] if len(parts) > 1 and parts[1].isdigit() else None
+                self.store.log_telegram_event(
+                    "IN",
+                    kind,
+                    chat_id=chat_id,
+                    text_preview=stripped,
+                    message_id=msg.get("message_id"),
+                    command=parts[0],
+                    train_no=cmd_train,
+                )
+                self.execute_command(cmd_text, chat_id=chat_id)
+                return True
+            return False
+
+        # 2. Inline Callback Query
+        if "callback_query" in u:
+            cb = u["callback_query"] or {}
+            cb_id = cb.get("id", "")
+            data = cb.get("data", "")
+            chat_id = str(((cb.get("message") or {}).get("chat") or {}).get("id", ""))
+
+            if cb_id:
+                self.bot.answer_callback(cb_id, text="Received!")
+
+            cb_train = data.split(":", 1)[1] if data.startswith(("train:", "track:")) else None
+            self.store.log_telegram_event(
+                "IN",
+                "callback_query",
+                chat_id=chat_id,
+                text_preview=data,
+                message_id=(cb.get("message") or {}).get("message_id"),
+                callback_data=data,
+                train_no=cb_train,
+            )
+
+            if data.startswith("train:") or data.startswith("track:"):
+                self.cmd_track(cb_train or "", chat_id=chat_id)
+            elif data in ("action:mute", "action:mute_alerts"):
+                self.cmd_mute(chat_id=chat_id)
+            elif data in ("action:unmute", "action:unmute_alerts"):
+                self.cmd_unmute(chat_id=chat_id)
+            elif data == "action:wfh":
+                self.cmd_wfh(chat_id=chat_id)
+            elif data == "action:bike":
+                self.cmd_bike(chat_id=chat_id)
+            elif data == "action:stay":
+                self.cmd_stay(chat_id=chat_id)
+            elif data == "action:reached":
+                self.cmd_reached(chat_id=chat_id)
+            elif data == "action:morning_scan":
+                self.cmd_morning(chat_id=chat_id)
+            elif data == "action:skip":
+                self.store.transition_state(STATE_MIDDAY_STANDBY, "Skipped morning check-in")
+                self.bot.send_message("⏭️ Morning alerts skipped.", chat_id=chat_id, is_direct_reply=True)
+            elif data == "action:refresh":
+                self.cmd_status(chat_id=chat_id)
+            return True
+
+        return False
+
     def process_telegram_updates(self) -> None:
         updates = self.bot.get_updates(offset=self.update_offset, timeout=2)
         for u in updates:
-            self.update_offset = u["update_id"] + 1
-
-            # 1. Message command
-            if "message" in u:
-                msg = u["message"]
-                text = msg.get("text", "")
-                chat_id = str(msg.get("chat", {}).get("id", ""))
-                if text.startswith("/"):
-                    self.execute_command(text, chat_id=chat_id)
-                elif text.strip().lower() in ("reached", "status", "morning", "evening", "wfh", "bike", "help", "delays", "rake", "stay", "mute", "unmute", "pause", "resume"):
-                    self.execute_command("/" + text.strip().lower(), chat_id=chat_id)
-
-            # 2. Inline Callback Query
-            elif "callback_query" in u:
-                cb = u["callback_query"]
-                cb_id = cb["id"]
-                data = cb.get("data", "")
-                chat_id = str(cb.get("message", {}).get("chat", {}).get("id", ""))
-
-                self.bot.answer_callback(cb_id, text="Received!")
-
-                if data.startswith("train:") or data.startswith("track:"):
-                    train_no = data.split(":", 1)[1]
-                    self.cmd_track(train_no, chat_id=chat_id)
-                elif data in ("action:mute", "action:mute_alerts"):
-                    self.cmd_mute(chat_id=chat_id)
-                elif data in ("action:unmute", "action:unmute_alerts"):
-                    self.cmd_unmute(chat_id=chat_id)
-                elif data == "action:wfh":
-                    self.cmd_wfh(chat_id=chat_id)
-                elif data == "action:bike":
-                    self.cmd_bike(chat_id=chat_id)
-                elif data == "action:stay":
-                    self.cmd_stay(chat_id=chat_id)
-                elif data == "action:reached":
-                    self.cmd_reached(chat_id=chat_id)
-                elif data == "action:morning_scan":
-                    self.cmd_morning(chat_id=chat_id)
-                elif data == "action:skip":
-                    self.store.transition_state(STATE_MIDDAY_STANDBY, "Skipped morning check-in")
-                    self.bot.send_message("⏭️ Morning alerts skipped.", chat_id=chat_id, is_direct_reply=True)
-                elif data == "action:refresh":
-                    self.cmd_status(chat_id=chat_id)
+            if "update_id" in u:
+                self.update_offset = u["update_id"] + 1
+            self.handle_telegram_update(u)
 
     # -------------------------------------------------------------------------
     # Daemon Tick & Adaptive Polling
@@ -1824,6 +2052,8 @@ class RailDaemon:
             return POLL_TIER_STANDBY
 
         if "EVENING" in state:
+            if self.store.state_data.get("evening_completed"):
+                return POLL_TIER_STANDBY
             if state == STATE_EVENING_PROMPT and self.store.state_data.get("evening_prompt_sent") and current_time < "15:10":
                 return 180
             ev_train = self.store.state_data.get("evening_train", "16232")
@@ -1836,7 +2066,7 @@ class RailDaemon:
                 "16236": "21:25",
             }.get(ev_train, "19:10")
             diff_to_leave = rail_tracker.minutes_difference(current_time, ev_leave)
-            if (-35 <= diff_to_leave <= 20) or ("18:30" <= current_time <= "22:00"):
+            if -35 <= diff_to_leave <= 30:
                 return POLL_TIER_CRITICAL
             return POLL_TIER_APPROACH
 

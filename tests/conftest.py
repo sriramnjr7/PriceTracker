@@ -44,8 +44,13 @@ def reset_watchdog():
 
 _ORIGINAL_SYNC_TO_SUPABASE = rail_daemon.CommuteStateStore._sync_to_supabase
 _ORIGINAL_SYNC_FROM_SUPABASE = rail_daemon.CommuteStateStore.sync_from_supabase
+_ORIGINAL_RECORD_COMMUTE_HISTORY = rail_daemon.CommuteStateStore.record_commute_history
+_ORIGINAL_RECONCILE_HISTORY = rail_daemon.CommuteStateStore.reconcile_commute_history_mode
+_ORIGINAL_LOG_TELEGRAM_EVENT = rail_daemon.CommuteStateStore.log_telegram_event
 _ORIGINAL_API_SYNC_TO_SUPABASE = api_index._sync_to_supabase
 _ORIGINAL_API_FETCH_STATE = api_index._fetch_supabase_commute_state
+_ORIGINAL_API_FETCH_HISTORY = api_index._fetch_supabase_commute_history
+_ORIGINAL_API_FETCH_LOGS = api_index._fetch_supabase_rail_logs
 _REAL_HTTPX_ASYNC_CLIENT = api_index.httpx.AsyncClient
 _REAL_HTTPX_ASYNC_GET = api_index.httpx.AsyncClient.get
 _REAL_URLLIB_OPEN = rail_daemon.urllib.request.urlopen
@@ -62,16 +67,51 @@ def guard_supabase_sync():
             return await _ORIGINAL_API_FETCH_STATE(*args, **kwargs)
         return None
 
+    async def _isolated_api_fetch_history(*args, **kwargs):
+        if (
+            api_index.httpx.AsyncClient is not _REAL_HTTPX_ASYNC_CLIENT
+            or api_index.httpx.AsyncClient.get is not _REAL_HTTPX_ASYNC_GET
+        ):
+            return await _ORIGINAL_API_FETCH_HISTORY(*args, **kwargs)
+        return []
+
+    async def _isolated_api_fetch_logs(*args, **kwargs):
+        if (
+            api_index.httpx.AsyncClient is not _REAL_HTTPX_ASYNC_CLIENT
+            or api_index.httpx.AsyncClient.get is not _REAL_HTTPX_ASYNC_GET
+        ):
+            return await _ORIGINAL_API_FETCH_LOGS(*args, **kwargs)
+        return []
+
     def _isolated_sync_from_supabase(self):
         if rail_daemon.urllib.request.urlopen is not _REAL_URLLIB_OPEN:
             return _ORIGINAL_SYNC_FROM_SUPABASE(self)
         return False
 
+    def _isolated_record_commute_history(self, *args, **kwargs):
+        if rail_daemon.urllib.request.urlopen is not _REAL_URLLIB_OPEN:
+            return _ORIGINAL_RECORD_COMMUTE_HISTORY(self, *args, **kwargs)
+        return None
+
+    def _isolated_reconcile_history(self, *args, **kwargs):
+        if rail_daemon.urllib.request.urlopen is not _REAL_URLLIB_OPEN:
+            return _ORIGINAL_RECONCILE_HISTORY(self, *args, **kwargs)
+        return None
+
+    def _isolated_log_telegram_event(self, *args, **kwargs):
+        if rail_daemon.urllib.request.urlopen is not _REAL_URLLIB_OPEN:
+            return _ORIGINAL_LOG_TELEGRAM_EVENT(self, *args, **kwargs)
+        return None
+
     with patch.object(rail_daemon.CommuteStateStore, "_sync_to_supabase", return_value=None) as mock_sync, \
-         patch.object(rail_daemon.CommuteStateStore, "record_commute_history", return_value=None), \
+         patch.object(rail_daemon.CommuteStateStore, "record_commute_history", _isolated_record_commute_history), \
+         patch.object(rail_daemon.CommuteStateStore, "reconcile_commute_history_mode", _isolated_reconcile_history), \
+         patch.object(rail_daemon.CommuteStateStore, "log_telegram_event", _isolated_log_telegram_event), \
          patch.object(rail_daemon.CommuteStateStore, "sync_from_supabase", _isolated_sync_from_supabase), \
          patch.object(api_index, "_sync_to_supabase", new=AsyncMock(return_value=True)), \
-         patch.object(api_index, "_fetch_supabase_commute_state", new=_isolated_api_fetch):
+         patch.object(api_index, "_fetch_supabase_commute_state", new=_isolated_api_fetch), \
+         patch.object(api_index, "_fetch_supabase_commute_history", new=_isolated_api_fetch_history), \
+         patch.object(api_index, "_fetch_supabase_rail_logs", new=_isolated_api_fetch_logs):
         mock_sync._original = _ORIGINAL_SYNC_TO_SUPABASE
         mock_sync._original_sync_from = _ORIGINAL_SYNC_FROM_SUPABASE
         mock_sync._original_api = _ORIGINAL_API_SYNC_TO_SUPABASE

@@ -387,6 +387,16 @@ CORRIDOR_SCHEDULES: Dict[str, Dict[str, Any]] = {
     },
 }
 
+
+def get_scheduled_station_times(train_no: str, station_code: str) -> Tuple[str, str]:
+    """Return scheduled (sta, std) from CORRIDOR_SCHEDULES for (train_no, station_code)."""
+    sched = CORRIDOR_SCHEDULES.get(str(train_no).strip(), {})
+    target = str(station_code).strip().upper()
+    for s in sched.get("stations", []):
+        if str(s.get("code", "")).upper() == target:
+            return str(s.get("sta") or ""), str(s.get("std") or "")
+    return "", ""
+
 # =============================================================================
 # 2. CRYPTOGRAPHIC ENGINE FOR CRIS NTES WIRE PROTOCOL
 # =============================================================================
@@ -651,6 +661,82 @@ def normalize_station_entry(s: dict, running_delay: int = 0) -> dict:
     }
 
 
+def _propagate_downstream_etas(stations: List[dict], default_delay: int = 0) -> List[dict]:
+    """Propagate upstream delay to unreached downstream stations so ETAs stay monotonic."""
+    running_delay = int(default_delay or 0)
+    prev_time = ""
+    prev_sched = ""
+
+    for stn in stations:
+        sta = str(stn.get("sta") or "")
+        std = str(stn.get("std") or "")
+        has_sta = ":" in sta
+        has_std = ":" in std
+
+        if stn.get("has_departed") or stn.get("has_arrived"):
+            eff = int(stn.get("effective_delay") or 0)
+            if eff != 0 or running_delay == 0:
+                running_delay = eff
+            act_t = str(stn.get("etd") or "") if (stn.get("has_departed") and ":" in str(stn.get("etd") or "")) else str(stn.get("eta") or "")
+            if ":" in act_t:
+                prev_time = act_t
+            sch_t = std if (stn.get("has_departed") and has_std) else sta
+            if ":" in sch_t:
+                prev_sched = sch_t
+            continue
+
+        leg_mins: Optional[int] = None
+        if prev_sched and has_sta:
+            diff_leg = minutes_difference(prev_sched, sta)
+            if diff_leg >= 0:
+                leg_mins = max(1, diff_leg)
+
+        min_floor = add_minutes_to_time(prev_time, leg_mins if leg_mins is not None else 1) if prev_time else ""
+        delay_floor = add_minutes_to_time(sta, running_delay) if (has_sta and running_delay > 0) else ""
+
+        if has_sta:
+            curr_eta = str(stn.get("eta") or "")
+            best_eta = curr_eta if ":" in curr_eta else (delay_floor or min_floor or sta)
+            if prev_time and ":" in best_eta and minutes_difference(prev_time, best_eta) < 0:
+                best_eta = min_floor or best_eta
+            if delay_floor and ":" in best_eta and running_delay >= 5 and minutes_difference(best_eta, delay_floor) > 5:
+                best_eta = delay_floor if not (min_floor and minutes_difference(min_floor, delay_floor) < 0) else min_floor
+            if ":" in best_eta and best_eta != curr_eta:
+                stn["eta"] = best_eta
+                new_del = max(int(stn.get("delay_arr") or 0), minutes_difference(sta, best_eta))
+                stn["delay_arr"] = new_del
+                stn["effective_delay"] = max(int(stn.get("effective_delay") or 0), new_del)
+
+        if has_std:
+            halt = max(1 if (has_sta and std != sta) else 0, minutes_difference(sta, std)) if has_sta else 0
+            eff_del = max(int(stn.get("effective_delay") or 0), running_delay)
+            curr_etd = str(stn.get("etd") or "")
+            expected_etd = add_minutes_to_time(std, eff_del) if eff_del > 0 else (curr_etd if ":" in curr_etd else std)
+            eta_now = str(stn.get("eta") or "")
+            needs_etd_fix = (
+                ":" not in curr_etd
+                or (":" in eta_now and minutes_difference(eta_now, curr_etd) < 0)
+                or (eff_del >= 5 and minutes_difference(curr_etd, expected_etd) > 5)
+            )
+            if needs_etd_fix:
+                floor_etd = add_minutes_to_time(eta_now, halt) if (has_sta and ":" in eta_now) else expected_etd
+                best_etd = floor_etd if minutes_difference(expected_etd, floor_etd) >= 0 else expected_etd
+                stn["etd"] = best_etd
+                new_dep_del = max(int(stn.get("delay_dep") or 0), minutes_difference(std, best_etd))
+                stn["delay_dep"] = new_dep_del
+                stn["effective_delay"] = max(int(stn.get("effective_delay") or 0), new_dep_del)
+
+        next_prev = str(stn.get("etd") or "") if ":" in str(stn.get("etd") or "") else str(stn.get("eta") or "")
+        if ":" in next_prev:
+            prev_time = next_prev
+        if has_std:
+            prev_sched = std
+        elif has_sta:
+            prev_sched = sta
+
+    return stations
+
+
 def fetch_cris_status(train_no: str, date_str: Optional[str] = None) -> dict:
     """Fetch live running status directly from CRIS NTES Wire Protocol."""
     if not date_str:
@@ -671,6 +757,8 @@ def fetch_cris_status(train_no: str, date_str: Optional[str] = None) -> dict:
         stations.append(entry)
         if entry["has_departed"] or entry["has_arrived"]:
             last_known_delay = entry["effective_delay"]
+
+    _propagate_downstream_etas(stations, last_known_delay)
 
     current_station = raw.get("LSTN") or (stations[0]["code"] if stations else "")
     current_station_name = raw.get("LSTNN") or (stations[0]["name"] if stations else "")
@@ -879,32 +967,66 @@ def fetch_static_fallback_status(train_no: str, empirical_delay: int = 0) -> dic
 
 
 class RailWatchdog:
-    """2-Strike Watchdog monitor with circuit-breaker protection and fail-safe alerts."""
+    """2-Strike per-train Watchdog monitor with circuit-breaker isolation and fail-safe alerts."""
 
     def __init__(self, failure_threshold: int = 2, circuit_cooldown_seconds: float = 60.0):
         self._lock = threading.Lock()
         self.failure_threshold = failure_threshold
         self.circuit_cooldown_seconds = circuit_cooldown_seconds
+        self._train_state: Dict[str, Dict[str, Any]] = {}
         self.consecutive_failures = 0
         self.last_failure_reason = ""
         self.last_failure_timestamp = 0.0
         self.alert_triggered = False
         self._pending_alert: Optional[Dict[str, Any]] = None
 
-    def is_circuit_open(self) -> bool:
-        """Circuit breaker: If failures reach threshold within cooldown window, block network queries."""
+    def _recompute_summary(self) -> None:
+        if not self._train_state:
+            self.consecutive_failures = 0
+            self.last_failure_reason = ""
+            self.last_failure_timestamp = 0.0
+            self.alert_triggered = False
+            return
+        self.consecutive_failures = max(int(s.get("failures", 0)) for s in self._train_state.values())
+        self.last_failure_timestamp = max(float(s.get("last_failure_ts", 0.0)) for s in self._train_state.values())
+        self.alert_triggered = any(bool(s.get("alert_triggered")) for s in self._train_state.values())
+
+    def is_circuit_open(self, train_no: Optional[str] = None) -> bool:
+        """Circuit breaker: If failures reach threshold within cooldown window, block network queries for that train."""
         with self._lock:
+            now_ts = time.time()
+            if train_no is not None:
+                entry = self._train_state.get(str(train_no))
+                if not entry:
+                    return False
+                return (
+                    int(entry.get("failures", 0)) >= self.failure_threshold
+                    and (now_ts - float(entry.get("last_failure_ts", 0.0))) < self.circuit_cooldown_seconds
+                )
             if self.consecutive_failures >= self.failure_threshold:
-                if (time.time() - self.last_failure_timestamp) < self.circuit_cooldown_seconds:
+                if (now_ts - self.last_failure_timestamp) < self.circuit_cooldown_seconds:
                     return True
             return False
 
-    def record_success(self) -> None:
+    def is_train_alerted(self, train_no: str) -> bool:
         with self._lock:
-            self.consecutive_failures = 0
-            self.last_failure_reason = ""
-            self.alert_triggered = False
-            self._pending_alert = None
+            entry = self._train_state.get(str(train_no))
+            return bool(entry and entry.get("alert_triggered"))
+
+    def record_success(self, train_no: Optional[str] = None) -> None:
+        with self._lock:
+            if train_no is not None:
+                self._train_state.pop(str(train_no), None)
+                self._recompute_summary()
+                if not self._train_state:
+                    self._pending_alert = None
+            else:
+                self._train_state.clear()
+                self.consecutive_failures = 0
+                self.last_failure_reason = ""
+                self.last_failure_timestamp = 0.0
+                self.alert_triggered = False
+                self._pending_alert = None
 
     def reset(self) -> None:
         """Reset watchdog failure counters and pending alerts."""
@@ -920,35 +1042,44 @@ class RailWatchdog:
             return None
 
     def record_failure(self, train_no: str, error: Exception | str) -> Optional[Dict[str, Any]]:
+        t_key = str(train_no)
+        now_ts = time.time()
         with self._lock:
-            self.consecutive_failures += 1
-            self.last_failure_timestamp = time.time()
+            entry = self._train_state.setdefault(
+                t_key,
+                {"failures": 0, "last_failure_ts": 0.0, "alert_triggered": False, "last_error": ""},
+            )
+            entry["failures"] = int(entry["failures"]) + 1
+            entry["last_failure_ts"] = now_ts
+            entry["last_error"] = str(error)
             self.last_failure_reason = str(error)
+            self._recompute_summary()
             logger.warning(
                 "RailWatchdog: Scraping failure #%d for train %s: %s",
-                self.consecutive_failures,
-                train_no,
+                entry["failures"],
+                t_key,
                 error,
             )
 
-            if self.consecutive_failures >= self.failure_threshold and not self.alert_triggered:
+            if entry["failures"] >= self.failure_threshold and not entry["alert_triggered"]:
+                entry["alert_triggered"] = True
                 self.alert_triggered = True
                 msg = (
                     f"⚠️ *RailRadar Watchdog Fail-Safe Triggered*\n"
-                    f"Indian Railways CRIS NTES and ConfirmTkt/RailYatri fallbacks were unresponsive after {self.consecutive_failures} consecutive queries.\n\n"
+                    f"Indian Railways CRIS NTES and ConfirmTkt/RailYatri fallbacks were unresponsive after {entry['failures']} consecutive queries.\n\n"
                     f"Falling back to *Empirical P50 Timetables*. Click below for 1-tap manual inspection:\n"
                     f"• [Direct CRIS NTES Portal](https://enquiry.indianrail.gov.in/crisns/)\n"
-                    f"• [ConfirmTkt Live Status](https://www.confirmtkt.com/train-running-status/{train_no})\n"
-                    f"• [RailYatri Live Status](https://www.railyatri.in/live-train-status/{train_no})"
+                    f"• [ConfirmTkt Live Status](https://www.confirmtkt.com/train-running-status/{t_key})\n"
+                    f"• [RailYatri Live Status](https://www.railyatri.in/live-train-status/{t_key})"
                 )
                 alert_dict = {
                     "triggered": True,
-                    "consecutive_failures": self.consecutive_failures,
-                    "train_no": train_no,
+                    "consecutive_failures": entry["failures"],
+                    "train_no": t_key,
                     "message": msg,
                     "links": [
                         {"label": "CRIS NTES", "url": "https://enquiry.indianrail.gov.in"},
-                        {"label": "ConfirmTkt", "url": f"https://www.confirmtkt.com/train-running-status/{train_no}"},
+                        {"label": "ConfirmTkt", "url": f"https://www.confirmtkt.com/train-running-status/{t_key}"},
                     ],
                 }
                 self._pending_alert = alert_dict
@@ -1062,7 +1193,7 @@ def get_live_train_status(train_no: str, date_str: Optional[str] = None) -> dict
     train_no_str = str(train_no).strip()
 
     if ALLOW_NETWORK:
-        if watchdog.is_circuit_open():
+        if watchdog.is_circuit_open(train_no_str):
             logger.info("RailWatchdog circuit breaker OPEN for %s — bypassing network, serving empirical schedule", train_no_str)
         else:
             cris_healthy_unavailable = False
@@ -1070,7 +1201,7 @@ def get_live_train_status(train_no: str, date_str: Optional[str] = None) -> dict
             try:
                 status = fetch_cris_status(train_no_str, date_str)
                 if status.get("stations") and len(status["stations"]) > 0:
-                    watchdog.record_success()
+                    watchdog.record_success(train_no_str)
                     return _enforce_station_monotonicity(train_no_str, status)
             except CrisTrainUnavailableError as exc_unavail:
                 cris_healthy_unavailable = True
@@ -1082,7 +1213,7 @@ def get_live_train_status(train_no: str, date_str: Optional[str] = None) -> dict
             try:
                 status = fetch_confirmtkt_status(train_no_str)
                 if status.get("stations") and len(status["stations"]) > 0:
-                    watchdog.record_success()
+                    watchdog.record_success(train_no_str)
                     return _enforce_station_monotonicity(train_no_str, status)
             except Exception as exc_ctkt:
                 if cris_healthy_unavailable:
@@ -1095,7 +1226,7 @@ def get_live_train_status(train_no: str, date_str: Optional[str] = None) -> dict
     stats = get_train_delay_stats(train_no_str, STN_HOSUR)
     p50_delay = int(round(stats.get("P50", 0)))
     static_status = fetch_static_fallback_status(train_no_str, empirical_delay=p50_delay)
-    if watchdog.alert_triggered:
+    if watchdog.is_train_alerted(train_no_str):
         static_status["watchdog_alert"] = True
     return _enforce_station_monotonicity(train_no_str, static_status)
 

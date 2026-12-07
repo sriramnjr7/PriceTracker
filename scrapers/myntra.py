@@ -54,19 +54,23 @@ class MyntraScraper(BaseScraper):
         negative_keywords: Optional[List[str]] = None,
         custom_url: Optional[str] = None,
         brand: Optional[str] = None,
+        brands: Optional[List[str]] = None,
     ) -> List[dict[str, Any]]:
         """Search Myntra for deals matching discount, brand, price ceiling, and negative filters."""
+        resolved_brand = brand
+        if not resolved_brand and brands:
+            resolved_brand = brands[0] if isinstance(brands, (list, tuple)) else str(brands)
         if custom_url:
             url = custom_url
         else:
             disc_tier = int(min_discount) if min_discount >= 10 else 10
             url = f"https://www.myntra.com/{quote_plus(query)}?f=Discount:{disc_tier}.0_100.0"
-            if brand:
-                url += f"::Brand:{quote_plus(brand.upper())}"
+            if resolved_brand:
+                url += f"::Brand:{quote_plus(resolved_brand.upper())}"
 
         deals: List[dict[str, Any]] = []
         negative_set = [k.lower() for k in (negative_keywords or [])]
-        brand_lower = (brand or "").lower().strip()
+        brand_lower = (resolved_brand or "").lower().strip()
 
         # Method 1: Fast & reliable curl_cffi extraction from window.__myx
         try:
@@ -141,8 +145,9 @@ class MyntraScraper(BaseScraper):
         except Exception as curl_exc:
             logger.debug("[myntra] curl_cffi extraction error: %s", curl_exc)
 
-        # Method 2: Playwright fallback (local non-CI only, serialized via browser semaphore)
-        if not (os.getenv("CI") or os.getenv("GITHUB_ACTIONS") or os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME")):
+        # Method 2: Playwright fallback (local non-CI only, skipped when DISABLE_BROWSER_FALLBACK=1)
+        disable_browser = os.getenv("DISABLE_BROWSER_FALLBACK", "").strip().lower() in ("1", "true", "yes")
+        if not disable_browser and not (os.getenv("CI") or os.getenv("GITHUB_ACTIONS") or os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME")):
             try:
                 async with browser_session_lock():
                     async with async_playwright() as p:

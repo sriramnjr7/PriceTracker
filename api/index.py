@@ -17,6 +17,8 @@ Provides:
 from __future__ import annotations
 
 import asyncio
+import copy
+import hmac
 import json
 import logging
 import os
@@ -300,13 +302,24 @@ async def root(request: Request):
             )
         if "action" in clean and method == "POST":
             return await api_rail_action(request)
+        elif "telegram" in clean and method == "POST":
+            return await rail_telegram_webhook(request)
+        elif "set-webhook" in clean:
+            return await api_rail_set_webhook(request)
+        elif "logs" in clean:
+            try:
+                limit = int(request.query_params.get("limit", 30))
+            except (ValueError, TypeError):
+                limit = 30
+            return await api_rail_logs(limit=limit)
         elif "history" in clean:
             try:
                 days = int(request.query_params.get("days", 14))
             except (ValueError, TypeError):
                 days = 14
             return await api_rail_history(days=days)
-        return await api_rail_status()
+        force_val = str(request.query_params.get("force", "")).strip().lower() in ("1", "true", "yes")
+        return await api_rail_status(force=force_val)
     elif "running-shoes" in clean or "running_shoes" in clean:
         if clean in ("running-shoes", "running_shoes", "shoes") or (is_browser_request(request) and not clean.startswith("api/")):
             return HTMLResponse(
@@ -1342,6 +1355,8 @@ async def _fetch_supabase_commute_state(target_date: Optional[str] = None) -> Op
                         parsed["notes"] = row["notes"]
                     if "alerts_enabled" in row and row.get("alerts_enabled") is not None:
                         parsed["alerts_enabled"] = bool(row["alerts_enabled"])
+                    if row.get("live_snapshot") and isinstance(row.get("live_snapshot"), dict):
+                        parsed["live_snapshot"] = row["live_snapshot"]
                     return parsed
     except Exception as exc:
         logger.warning("Supabase commute_daily_state fetch warning: %s", exc)
@@ -1362,7 +1377,7 @@ async def _sync_to_supabase(state_data: dict[str, Any]) -> bool:
             "Authorization": f"Bearer {supabase_key}",
             "Prefer": "resolution=merge-duplicates",
         }
-        payload = {
+        payload: dict[str, Any] = {
             "date": state_data.get("date", get_ist_now().strftime("%Y-%m-%d")),
             "state": state_data.get("state", "MIDDAY_STANDBY"),
             "morning_train": state_data.get("morning_train", "66596"),
@@ -1377,28 +1392,197 @@ async def _sync_to_supabase(state_data: dict[str, Any]) -> bool:
             "notes": state_data.get("notes", ""),
             "last_updated": state_data.get("last_updated", get_ist_now().isoformat()),
         }
+        if state_data.get("live_snapshot") is not None:
+            payload["live_snapshot"] = state_data["live_snapshot"]
+
+        optional_cols = ("live_snapshot", "alerts_enabled")
+        current_payload = dict(payload)
         async with httpx.AsyncClient(timeout=3.0) as client:
-            resp = await client.post(url, headers=headers, json=payload)
-            if resp.status_code in (200, 201):
-                logger.info("Successfully synced commute state to Supabase via API.")
-                return True
-            if resp.status_code == 400 and ("pgrst204" in resp.text.lower() or "alerts_enabled" in resp.text.lower()):
-                logger.warning(
-                    "Supabase schema cache missing alerts_enabled column (PGRST204: %s). Retrying without alerts_enabled.",
-                    resp.text.strip(),
-                )
-                fallback_payload = dict(payload)
-                fallback_payload.pop("alerts_enabled", None)
-                fallback_resp = await client.post(url, headers=headers, json=fallback_payload)
-                if fallback_resp.status_code in (200, 201):
-                    logger.info("Successfully synced commute state to Supabase via API (resilient fallback without alerts_enabled).")
+            for _ in range(len(optional_cols) + 1):
+                resp = await client.post(url, headers=headers, json=dict(current_payload))
+                if resp.status_code in (200, 201):
+                    logger.info("Successfully synced commute state to Supabase via API.")
                     return True
-                logger.warning("Supabase fallback sync failed with status %s: %s", fallback_resp.status_code, fallback_resp.text)
-            else:
+                err_lower = resp.text.lower()
+                if resp.status_code == 400 and ("pgrst204" in err_lower or any(c in err_lower for c in optional_cols)):
+                    drop_col = next((c for c in optional_cols if c in current_payload and c in err_lower), None)
+                    if drop_col is None and "pgrst204" in err_lower:
+                        drop_col = next((c for c in optional_cols if c in current_payload), None)
+                    if drop_col:
+                        logger.warning(
+                            "Supabase schema cache missing %s column (%s). Retrying without %s.",
+                            drop_col,
+                            resp.text.strip(),
+                            drop_col,
+                        )
+                        current_payload.pop(drop_col, None)
+                        continue
                 logger.warning("Supabase sync failed with status %s: %s", resp.status_code, resp.text)
+                break
     except Exception as exc:
         logger.warning("Supabase sync warning in api/index.py: %s", exc)
     return False
+
+
+async def _fetch_supabase_commute_history(days: int = 14) -> list[dict[str, Any]]:
+    """Fetch recent commute_history rows from Supabase for live punctuality analytics."""
+    supabase_url = os.getenv("SUPABASE_URL", "").rstrip("/")
+    supabase_key = os.getenv("SUPABASE_KEY") or os.getenv("SUPABASE_SERVICE_ROLE_KEY")
+    if not (supabase_url and supabase_key):
+        return []
+    try:
+        days_clamped = max(1, min(int(days), 90))
+        cutoff_str = (get_ist_now() - timedelta(days=days_clamped)).strftime("%Y-%m-%d")
+        headers = {"apikey": supabase_key, "Authorization": f"Bearer {supabase_key}"}
+        async with httpx.AsyncClient(timeout=2.0) as client:
+            resp = await client.get(
+                f"{supabase_url}/rest/v1/commute_history?date=gte.{cutoff_str}&order=date.desc,id.desc&limit={days_clamped * 4}",
+                headers=headers,
+            )
+            if resp.status_code == 200:
+                rows = resp.json()
+                return rows if isinstance(rows, list) else []
+    except Exception as exc:
+        logger.warning("Supabase commute_history fetch warning: %s", exc)
+    return []
+
+
+async def _fetch_supabase_rail_logs(limit: int = 30) -> list[dict[str, Any]]:
+    """Fetch recent Telegram audit events from commute_telegram_logs table (graceful 404 fallback)."""
+    supabase_url = os.getenv("SUPABASE_URL", "").rstrip("/")
+    supabase_key = os.getenv("SUPABASE_KEY") or os.getenv("SUPABASE_SERVICE_ROLE_KEY")
+    if not (supabase_url and supabase_key):
+        return []
+    try:
+        lim = max(1, min(int(limit), 100))
+        headers = {"apikey": supabase_key, "Authorization": f"Bearer {supabase_key}"}
+        async with httpx.AsyncClient(timeout=2.0) as client:
+            resp = await client.get(
+                f"{supabase_url}/rest/v1/commute_telegram_logs?order=id.desc&limit={lim}",
+                headers=headers,
+            )
+            if resp.status_code == 200:
+                rows = resp.json()
+                return rows if isinstance(rows, list) else []
+            if resp.status_code not in (404, 400):
+                logger.warning("Supabase commute_telegram_logs status %s: %s", resp.status_code, resp.text)
+    except Exception as exc:
+        logger.warning("Supabase commute_telegram_logs fetch warning: %s", exc)
+    return []
+
+
+def _apply_morning_state_patch(opt: dict[str, Any], delay_val: int, state_data: dict[str, Any]) -> None:
+    """Propagate recorded Supabase delay and projected times consistently across morning option fields."""
+    if not rail_tracker:
+        return
+    tno = opt.get("train_no", "")
+    opt["delay_mins"] = int(delay_val)
+    opt["effective_delay_mins"] = int(delay_val)
+    opt["is_delayed"] = int(delay_val) > 0
+
+    sch_dep = opt.get("scheduled_departure") or ""
+    if state_data.get("morning_projected_dep"):
+        opt["projected_departure"] = state_data["morning_projected_dep"]
+    elif sch_dep:
+        opt["projected_departure"] = rail_tracker.add_minutes_to_time(sch_dep, int(delay_val))
+
+    if state_data.get("morning_step_out_time"):
+        opt["step_out_time"] = state_data["morning_step_out_time"]
+    elif opt.get("projected_departure"):
+        opt["step_out_time"] = rail_tracker.add_minutes_to_time(
+            opt["projected_departure"], -rail_tracker.LEAD_TIME_HOME_HOSUR
+        )
+
+    blrr_times = rail_tracker.get_scheduled_station_times(tno, "BLRR") if hasattr(rail_tracker, "get_scheduled_station_times") else ("", "")
+    sch_blrr = ""
+    if isinstance(blrr_times, tuple) and len(blrr_times) >= 1:
+        sch_blrr = blrr_times[0] if ":" in str(blrr_times[0]) else (blrr_times[1] if len(blrr_times) > 1 else "")
+    elif isinstance(blrr_times, dict):
+        sch_blrr = blrr_times.get("sta") or blrr_times.get("std") or ""
+    sch_blrr = sch_blrr or opt.get("dest_eta") or ""
+    if sch_blrr and ":" in str(sch_blrr):
+        dest_eta = rail_tracker.add_minutes_to_time(sch_blrr, int(delay_val))
+        opt["dest_eta"] = dest_eta
+        opt["blrr_eta"] = dest_eta
+        opt["desk_eta"] = rail_tracker.add_minutes_to_time(dest_eta, rail_tracker.WALK_TIME_BLRR_DESK)
+
+    if int(delay_val) > 0 and "On Time" in str(opt.get("details", "")):
+        opt["details"] = f"Delayed +{int(delay_val)}m (Cached Telemetry)"
+    if state_data.get("morning_completed"):
+        opt["status"] = "COMPLETED"
+
+
+def _merge_live_commute_history(
+    sb_rows: list[dict[str, Any]],
+    base_stats: dict[str, Any],
+    days: int,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Merge live Supabase commute_history rows with historical stats and build daily chart series."""
+    import copy
+    merged_stats = copy.deepcopy(base_stats) if isinstance(base_stats, dict) else {}
+    daily_series: list[dict[str, Any]] = []
+    by_train: dict[str, list[int]] = {}
+
+    for row in sorted(sb_rows, key=lambda r: (str(r.get("date", "")), str(r.get("direction", "")))):
+        tno = str(row.get("train_no") or "").strip()
+        mode = str(row.get("mode") or "TRAIN").upper()
+        delay = row.get("delay_mins")
+        entry = {
+            "date": row.get("date", ""),
+            "direction": row.get("direction", "MORNING"),
+            "mode": mode,
+            "train_no": tno,
+            "delay_mins": int(delay) if delay is not None else 0,
+            "scheduled_dep": row.get("scheduled_dep"),
+            "actual_dep": row.get("actual_dep"),
+            "actual_arr": row.get("actual_arr"),
+            "door_to_door_duration_mins": row.get("door_to_door_duration_mins"),
+            "outcome": row.get("outcome", ""),
+        }
+        daily_series.append(entry)
+        if mode == "TRAIN" and tno and delay is not None:
+            by_train.setdefault(tno, []).append(int(delay))
+
+    for tno, delays in by_train.items():
+        if not delays:
+            continue
+        sorted_d = sorted(delays)
+        n = len(sorted_d)
+        p50 = float(sorted_d[n // 2])
+        p90_idx = min(n - 1, max(0, int(0.9 * (n - 1))))
+        p90 = float(sorted_d[p90_idx])
+        avg_d = round(sum(sorted_d) / n, 1)
+        on_time_pct = round(100.0 * sum(1 for d in sorted_d if d <= 5) / n, 1)
+
+        sched_info = rail_tracker.CORRIDOR_SCHEDULES.get(tno, {}) if rail_tracker else {}
+        default_stn = "CRLM" if tno in ("16232", "16527", "16236") else "BLRR"
+        if tno not in merged_stats:
+            merged_stats[tno] = {
+                "label": sched_info.get("train_name", f"Train {tno}"),
+                "stations": {},
+            }
+        stns = merged_stats[tno].setdefault("stations", {})
+        target_stn = "BLRR" if "BLRR" in stns else ("CRLM" if "CRLM" in stns else default_stn)
+        existing = stns.get(target_stn, {})
+        hist_n = int(existing.get("samples", 0) or 0)
+        if hist_n > 0 and n < 5:
+            # Blend recent live observations with historical baseline using sample weights
+            w_hist = min(hist_n, max(days, 7))
+            total_w = w_hist + n
+            p50 = round((float(existing.get("P50", p50)) * w_hist + p50 * n) / total_w, 1)
+            p90 = round((float(existing.get("P90", p90)) * w_hist + p90 * n) / total_w, 1)
+            avg_d = round((float(existing.get("Avg", avg_d)) * w_hist + avg_d * n) / total_w, 1)
+            on_time_pct = round((float(existing.get("OnTimePct", on_time_pct)) * w_hist + on_time_pct * n) / total_w, 1)
+        stns[target_stn] = {
+            "P50": p50,
+            "P90": p90,
+            "Avg": avg_d,
+            "OnTimePct": on_time_pct,
+            "samples": hist_n + n,
+            "live_samples": n,
+        }
+
+    return merged_stats, daily_series
 
 
 def _build_offline_rail_status(now_time: str, state_data: dict[str, Any]) -> dict[str, Any]:
@@ -1581,8 +1765,9 @@ def _build_offline_rail_status(now_time: str, state_data: dict[str, Any]) -> dic
 
 @app.get("/api/rail/status")
 @app.get("/api/index.py/api/rail/status")
-async def api_rail_status():
+async def api_rail_status(force: bool = False):
     """Retrieve live commute status, active train tracking, incoming rake inspection, and morning recommendations in IST."""
+    force_refresh = bool(force) if isinstance(force, bool) else str(force).strip().lower() in ("1", "true", "yes")
     now_time = get_ist_now().strftime("%H:%M")
 
     # Blast-radius isolation guard: If auxiliary rail modules failed to import
@@ -1666,7 +1851,7 @@ async def api_rail_status():
         is_morning_window = "05:00" <= now_time < "12:00"
         is_evening_window = "14:00" <= now_time < "23:30"
         curr_state = state_data.get("state", "")
-        skip_network = (
+        skip_network = (not force_refresh) and (
             curr_state in ("WFH", "BIKE", "WEEKEND_REST", "NIGHT_SLEEP")
             or (is_morning_window and state_data.get("morning_status") == "COMPLETED")
             or (is_evening_window and state_data.get("evening_status") == "COMPLETED")
@@ -1729,24 +1914,58 @@ async def api_rail_status():
         elif "EVENING" in curr_commute_state or curr_commute_state == "HIBERNATION":
             is_evening_commute = True
         else:
-            is_evening_commute = ("13:00" <= now_time < "23:59")
+            is_evening_commute = ("14:00" <= now_time < "23:59")
 
-        active_tno = state_data.get("evening_train", "16211") if is_evening_commute else state_data.get("morning_train", "66596")
+        active_tno = state_data.get("evening_train", "16232") if is_evening_commute else state_data.get("morning_train", "66596")
 
-        # Live query for the active train's station-by-station telemetry & waypoints
+        # Resolve active train station-by-station telemetry:
+        # 1) Reuse already scanned live status if available
+        # 2) Query CRIS only when network is allowed (or force_refresh=True)
+        # 3) Otherwise hydrate from Supabase live_snapshot or recorded-delay static fallback
         active_status = None
-        active_stations = []
-        try:
-            active_status = await asyncio.wait_for(
-                loop.run_in_executor(None, rail_tracker.get_live_train_status, active_tno),
-                timeout=2.2
-            )
-            if active_status:
-                active_stations = active_status.get("stations", [])
-        except Exception as err:
-            logger.warning("Could not fetch active train live status for %s: %s", active_tno, err)
-            active_status = rail_tracker.fetch_static_fallback_status(active_tno)
-            active_stations = active_status.get("stations", [])
+        if not skip_network:
+            if not is_evening_commute and scan and isinstance(scan.get("statuses"), dict):
+                active_status = scan["statuses"].get(active_tno)
+            elif is_evening_commute and evening_opts:
+                matched_ev = next((o for o in evening_opts if o.get("train_no") == active_tno), None)
+                if matched_ev and matched_ev.get("live_status"):
+                    active_status = matched_ev["live_status"]
+
+        if not active_status and not skip_network:
+            try:
+                active_status = await asyncio.wait_for(
+                    loop.run_in_executor(None, rail_tracker.get_live_train_status, active_tno),
+                    timeout=2.2
+                )
+            except Exception as err:
+                logger.warning("Could not fetch active train live status for %s: %s", active_tno, err)
+
+        if not active_status:
+            snap = state_data.get("live_snapshot")
+            if isinstance(snap, dict) and snap.get("train_no") == active_tno and snap.get("stations"):
+                active_status = {
+                    "train_no": active_tno,
+                    "train_name": snap.get("train_name", ""),
+                    "current_station": snap.get("current_station", ""),
+                    "current_station_code": snap.get("current_station_code", ""),
+                    "delay_minutes": snap.get("delay_minutes", 0),
+                    "is_delayed": bool(snap.get("is_delayed")),
+                    "source": f"{snap.get('source', 'SUPABASE')} (Snapshot)",
+                    "last_updated": snap.get("last_updated") or snap.get("captured_at_ist", ""),
+                    "stations": snap.get("stations", []),
+                }
+            else:
+                active_status = rail_tracker.fetch_static_fallback_status(active_tno)
+                rec_delay = (
+                    state_data.get("last_evening_delay_reported")
+                    if is_evening_commute
+                    else (state_data.get("morning_delay_mins") if active_tno == state_data.get("morning_train") else None)
+                )
+                if rec_delay is not None:
+                    active_status["delay_minutes"] = int(rec_delay)
+                    active_status["is_delayed"] = int(rec_delay) > 0
+
+        active_stations = active_status.get("stations", []) if active_status else []
 
         # Enrich evening options with live wire station timings and recorded Supabase data
         if evening_opts:
@@ -1794,29 +2013,26 @@ async def api_rail_status():
                 tno = opt.get("train_no")
                 rec_morning_delay = state_data.get("morning_delay_mins") if tno == state_data.get("morning_train") else None
                 if rec_morning_delay is not None:
-                    opt["delay_mins"] = int(rec_morning_delay)
-                    if state_data.get("morning_projected_dep"):
-                        opt["projected_departure"] = state_data["morning_projected_dep"]
-                    if state_data.get("morning_step_out_time"):
-                        opt["step_out_time"] = state_data["morning_step_out_time"]
-                    if state_data.get("morning_completed"):
-                        opt["status"] = "COMPLETED"
+                    _apply_morning_state_patch(opt, int(rec_morning_delay), state_data)
                 elif active_status and tno == active_status.get("train_no"):
                     curr_loc = f"{active_status.get('current_station_name', '')} ({active_status.get('current_station', '')})"
                     delay = active_status.get("delay_minutes", opt.get("delay_mins", 0))
-                    opt["delay_mins"] = delay
+                    _apply_morning_state_patch(opt, int(delay or 0), {})
                     if curr_loc.strip() and curr_loc != " ()":
                         opt["current_location"] = curr_loc
                     if active_status.get("has_arrived") or state_data.get("morning_completed"):
                         opt["status"] = "COMPLETED"
 
-                # Keep recommended_train in sync
-                if scan.get("recommended_train") and scan["recommended_train"].get("train_no") == tno:
-                    scan["recommended_train"]["delay_mins"] = opt["delay_mins"]
-                    if opt.get("projected_departure"):
-                        scan["recommended_train"]["projected_departure"] = opt["projected_departure"]
-                    if opt.get("step_out_time"):
-                        scan["recommended_train"]["step_out_time"] = opt["step_out_time"]
+            # Keep recommended_train fully aligned with the selected/recommended option
+            selected_m_tno = state_data.get("morning_train")
+            selected_m_opt = next((o for o in scan["options"] if o.get("train_no") == selected_m_tno), None)
+            if selected_m_opt and (state_data.get("morning_completed") or state_data.get("user_manually_selected_train")):
+                scan["recommended_train"] = dict(selected_m_opt)
+            elif scan.get("recommended_train"):
+                rec_tno = scan["recommended_train"].get("train_no")
+                matched_rec_opt = next((o for o in scan["options"] if o.get("train_no") == rec_tno), None)
+                if matched_rec_opt:
+                    scan["recommended_train"] = dict(matched_rec_opt)
 
         # Weekend enforcement guard: Automated weekday tracking states must never leak into weekends
         if is_weekend and state_data.get("state") not in ("WEEKEND_REST", "WFH", "BIKE"):
@@ -1832,9 +2048,14 @@ async def api_rail_status():
 
         if is_evening_commute and evening_opts:
             matching_opt = next((o for o in evening_opts if o.get("train_no") == active_tno), evening_opts[0])
-            step_out = matching_opt.get("leave_desk_time", "16:16")
+            step_out = matching_opt.get("leave_desk_time", "19:10")
+            active_train_option = matching_opt
         else:
             step_out = state_data.get("morning_step_out_time", "08:15")
+            active_train_option = next(
+                (o for o in (scan.get("options") or []) if o.get("train_no") == active_tno),
+                scan.get("recommended_train") if scan else None,
+            )
 
         countdown_mins = rail_tracker.minutes_difference(now_time, step_out)
 
@@ -1843,6 +2064,7 @@ async def api_rail_status():
                 "status": "ok",
                 "state": state_data.get("state", "STANDBY"),
                 "active_train": active_tno,
+                "active_train_option": active_train_option,
                 "current_time": now_time,
                 "step_out_time": step_out,
                 "step_out_countdown_mins": countdown_mins,
@@ -1852,6 +2074,8 @@ async def api_rail_status():
                 "evening_options": evening_opts,
                 "active_train_status": active_status,
                 "active_train_stations": active_stations,
+                "live_snapshot": state_data.get("live_snapshot"),
+                "force_refresh": force_refresh,
                 "lead_times": {
                     "home_to_pf1": rail_tracker.LEAD_TIME_HOME_HOSUR,
                     "desk_to_crlm": rail_tracker.LEAD_TIME_DESK_CRLM,
@@ -1868,21 +2092,26 @@ async def api_rail_status():
 
 @app.get("/api/rail/history")
 @app.get("/api/index.py/api/rail/history")
-async def api_rail_history(days: Any = Query(default=14)):
-    """Retrieve 14-day train punctuality time-series data and empirical quantiles for charts."""
+async def api_rail_history(days: Any = 14):
+    """Retrieve 14-day train punctuality time-series data and empirical quantiles blended with live Supabase logs."""
     try:
         try:
             days_int = int(days)
         except (ValueError, TypeError):
             days_int = 14
 
+        sb_history = await _fetch_supabase_commute_history(days_int)
+
         if not RAIL_MODULES_AVAILABLE or rail_tracker is None:
+            merged_stats, daily_series = _merge_live_commute_history(sb_history, {}, days_int)
             return JSONResponse(
                 content={
                     "status": "ok",
                     "days": days_int,
-                    "stats": {},
+                    "stats": merged_stats,
                     "history": {},
+                    "daily_series": daily_series,
+                    "recent_runs": sb_history[:25],
                     "corridor_trains": ["66596", "66584", "16212", "66585", "16211", "66583", "16232", "16527", "16236"],
                 }
             )
@@ -1896,12 +2125,16 @@ async def api_rail_history(days: Any = Query(default=14)):
             except Exception:
                 pass
 
+        merged_stats, daily_series = _merge_live_commute_history(sb_history, stats, days_int)
+
         return JSONResponse(
             content={
                 "status": "ok",
                 "days": days_int,
-                "stats": stats,
+                "stats": merged_stats,
                 "history": raw_history,
+                "daily_series": daily_series,
+                "recent_runs": sb_history[:25],
                 "corridor_trains": list(rail_tracker.CORRIDOR_SCHEDULES.keys()),
             }
         )
@@ -1938,10 +2171,21 @@ async def api_rail_action(request: Request):
             store.state_data.update(sb_state)
 
         if action == "wfh":
+            store.state_data["morning_completed"] = True
+            store.state_data["morning_status"] = "COMPLETED"
             store.transition_state(rail_daemon.STATE_WFH, "Marked WFH from dashboard")
+            store.reconcile_commute_history_mode("MORNING", "WFH")
             msg = "Marked as Work From Home."
         elif action == "bike":
+            direction = "EVENING" if get_ist_now().strftime("%H:%M") >= "14:00" else "MORNING"
+            if direction == "EVENING":
+                store.state_data["evening_completed"] = True
+                store.state_data["evening_status"] = "COMPLETED"
+            else:
+                store.state_data["morning_completed"] = True
+                store.state_data["morning_status"] = "COMPLETED"
             store.transition_state(rail_daemon.STATE_BIKE, "Switched to Bike from dashboard")
+            store.reconcile_commute_history_mode(direction, "BIKE")
             msg = "Switched commute mode to Bike / Road."
         elif action in ("select_train", "track"):
             train_no = str(data.get("train_no", "66596")).strip()
@@ -1956,7 +2200,7 @@ async def api_rail_action(request: Request):
                 sched.get("direction") == "EVENING"
                 or train_no in ("66585", "16211", "66583", "16232", "16527", "16236")
                 or "EVENING" in state
-                or ("13:00" <= now_time < "23:30" and not ("06:00" <= now_time < "12:00"))
+                or ("14:00" <= now_time < "23:30" and not ("06:00" <= now_time < "12:00"))
             )
             if is_evening:
                 if store.state_data.get("evening_train") != train_no:
@@ -1980,7 +2224,7 @@ async def api_rail_action(request: Request):
         elif action == "reached":
             state = store.state_data.get("state", "")
             now_time = get_ist_now().strftime("%H:%M")
-            is_evening = "EVENING" in state or ("13:00" <= now_time < "23:30" and not ("06:00" <= now_time < "12:00"))
+            is_evening = "EVENING" in state or ("14:00" <= now_time < "23:30" and not ("06:00" <= now_time < "12:00"))
             if is_evening:
                 store.state_data["evening_completed"] = True
                 store.state_data["evening_status"] = "COMPLETED"
@@ -1993,11 +2237,14 @@ async def api_rail_action(request: Request):
                 msg = "Reached station platform!"
         elif action == "stay":
             store.state_data["evening_completed"] = True
+            store.state_data["evening_status"] = "COMPLETED"
             store.transition_state(rail_daemon.STATE_HIBERNATION, "Staying late at office / outside")
             msg = "Staying late confirmed. Evening tracking paused."
         elif action in ("toggle_alerts", "toggle_alert"):
-            curr = bool(store.state_data.get("alerts_enabled", True))
-            new_val = not curr
+            if "enabled" in data and data.get("enabled") is not None:
+                new_val = bool(data["enabled"])
+            else:
+                new_val = not bool(store.state_data.get("alerts_enabled", True))
             store.state_data["alerts_enabled"] = new_val
             store.save(sync_supabase=True)
             msg = f"Alerts {'enabled' if new_val else 'muted'}."
@@ -2049,6 +2296,139 @@ async def api_rail_action(request: Request):
     except Exception as exc:
         logger.error("Error handling rail action: %s", exc)
         return JSONResponse(status_code=500, content={"status": "error", "detail": str(exc)})
+
+
+@app.get("/api/rail/logs")
+@app.get("/api/index.py/api/rail/logs")
+async def api_rail_logs(limit: Any = 30):
+    """Retrieve recent inbound/outbound @SriTrainBot Telegram audit events from Supabase."""
+    try:
+        try:
+            lim = int(limit)
+        except (ValueError, TypeError):
+            lim = 30
+        logs = await _fetch_supabase_rail_logs(limit=lim)
+        return JSONResponse(content={
+            "status": "ok",
+            "count": len(logs),
+            "logs": logs,
+            "server_time": _now(),
+        })
+    except Exception as exc:
+        logger.warning("Error retrieving rail Telegram logs: %s", exc)
+        return JSONResponse(status_code=500, content={"status": "error", "detail": str(exc)})
+
+
+@app.post("/api/rail/telegram")
+@app.post("/api/index.py/api/rail/telegram")
+async def rail_telegram_webhook(request: Request):
+    """Opt-in Telegram webhook endpoint for @SriTrainBot (disabled on Telegram unless /api/rail/set-webhook is called)."""
+    if not RAIL_MODULES_AVAILABLE or rail_daemon is None:
+        return JSONResponse(status_code=503, content={"ok": False, "detail": "Rail daemon unavailable"})
+
+    expected_secret = os.getenv("RAIL_WEBHOOK_SECRET", "").strip()
+    if expected_secret:
+        got_secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+        if not got_secret or not hmac.compare_digest(got_secret, expected_secret):
+            raise HTTPException(status_code=401, detail="Invalid rail Telegram webhook secret")
+
+    try:
+        payload = await request.json()
+    except Exception:
+        return {"ok": True, "handled": False}
+
+    if not isinstance(payload, dict):
+        return {"ok": True, "handled": False}
+
+    uid = payload.get("update_id")
+    if isinstance(uid, int) and _record_and_check_duplicate(uid):
+        return {"ok": True, "duplicate": True}
+
+    allowed_chats = {
+        c.strip()
+        for c in (
+            os.getenv("TRAIN_CHAT_ID", ""),
+            os.getenv("RAIL_TELEGRAM_CHAT_ID", ""),
+            os.getenv("TELEGRAM_CHAT_ID", ""),
+        )
+        if c and c.strip()
+    }
+    msg_obj = payload.get("message") or (payload.get("callback_query") or {}).get("message") or {}
+    incoming_chat_id = str((msg_obj.get("chat") or {}).get("id", "")).strip()
+    if allowed_chats and incoming_chat_id and incoming_chat_id not in allowed_chats:
+        logger.warning("Ignored unauthorized @SriTrainBot chat_id: %s", incoming_chat_id)
+        return {"ok": True, "handled": False, "ignored": "unauthorized_chat"}
+
+    bot_token = (
+        os.getenv("TRAIN_BOT_TOKEN")
+        or os.getenv("RAIL_TELEGRAM_BOT_TOKEN")
+        or rail_daemon.TELEGRAM_BOT_TOKEN
+        or ""
+    )
+    default_chat = (
+        os.getenv("TRAIN_CHAT_ID")
+        or os.getenv("RAIL_TELEGRAM_CHAT_ID")
+        or rail_daemon.TELEGRAM_CHAT_ID
+        or incoming_chat_id
+    )
+
+    store = rail_daemon.CommuteStateStore()
+    sb_state = await _fetch_supabase_commute_state()
+    if sb_state:
+        store.state_data.update(sb_state)
+
+    daemon = rail_daemon.RailDaemon(bot_token=bot_token, chat_id=default_chat, store=store)
+    loop = asyncio.get_running_loop()
+    handled = await loop.run_in_executor(None, daemon.handle_telegram_update, payload)
+    if handled:
+        await _sync_to_supabase(store.state_data)
+    return {"ok": True, "handled": bool(handled)}
+
+
+@app.get("/api/rail/set-webhook")
+@app.get("/api/index.py/api/rail/set-webhook")
+async def api_rail_set_webhook(request: Request, url: Optional[str] = None, disable: bool = False):
+    """Opt-in setup helper to bind (or unbind with ?disable=true) @SriTrainBot webhook on Vercel."""
+    admin_secret = os.getenv("RAIL_ADMIN_SECRET") or os.getenv("CRON_SECRET")
+    if admin_secret:
+        auth_header = request.headers.get("Authorization", "")
+        query_secret = request.query_params.get("secret", "")
+        if auth_header != f"Bearer {admin_secret}" and query_secret != admin_secret:
+            raise HTTPException(status_code=401, detail="Unauthorized rail webhook configuration request")
+
+    token = (
+        os.getenv("TRAIN_BOT_TOKEN")
+        or os.getenv("RAIL_TELEGRAM_BOT_TOKEN")
+        or (rail_daemon.TELEGRAM_BOT_TOKEN if rail_daemon else "")
+    )
+    if not token:
+        raise HTTPException(status_code=400, detail="TRAIN_BOT_TOKEN / RAIL_TELEGRAM_BOT_TOKEN is not set.")
+
+    async with httpx.AsyncClient(timeout=15) as client:
+        if disable:
+            resp = await client.post(f"https://api.telegram.org/bot{token}/deleteWebhook", json={"drop_pending_updates": False})
+            return {"action": "deleteWebhook", "telegram_response": resp.json()}
+
+        if url:
+            webhook_url = url.rstrip("/")
+        else:
+            host = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
+            scheme = request.headers.get("x-forwarded-proto") or "https"
+            if not host:
+                raise HTTPException(status_code=400, detail="Could not determine host. Provide ?url=https://your-domain.vercel.app/api/rail/telegram")
+            webhook_url = f"{scheme}://{host}/api/rail/telegram"
+
+        body: dict[str, Any] = {"url": webhook_url}
+        secret_token = os.getenv("RAIL_WEBHOOK_SECRET", "").strip()
+        if secret_token:
+            body["secret_token"] = secret_token
+        resp = await client.post(f"https://api.telegram.org/bot{token}/setWebhook", json=body)
+        return {
+            "action": "setWebhook",
+            "webhook_url": webhook_url,
+            "note": "Webhook active. Stop VM getUpdates polling if enabled, or call ?disable=true to revert to Oracle VM polling.",
+            "telegram_response": resp.json(),
+        }
 
 
 
