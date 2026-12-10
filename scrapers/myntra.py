@@ -15,7 +15,7 @@ from urllib.parse import quote_plus
 from bs4 import BeautifulSoup
 from playwright.async_api import async_playwright
 
-from .base import BaseScraper, ScrapeResult, browser_session_lock, launch_chromium
+from .base import BaseScraper, ScrapeResult, browser_session_lock, is_browser_fallback_disabled, launch_chromium
 
 logger = logging.getLogger(__name__)
 
@@ -146,8 +146,7 @@ class MyntraScraper(BaseScraper):
             logger.debug("[myntra] curl_cffi extraction error: %s", curl_exc)
 
         # Method 2: Playwright fallback (local non-CI only, skipped when DISABLE_BROWSER_FALLBACK=1)
-        disable_browser = os.getenv("DISABLE_BROWSER_FALLBACK", "").strip().lower() in ("1", "true", "yes")
-        if not disable_browser and not (os.getenv("CI") or os.getenv("GITHUB_ACTIONS") or os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME")):
+        if not is_browser_fallback_disabled():
             try:
                 async with browser_session_lock():
                     async with async_playwright() as p:

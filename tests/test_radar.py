@@ -164,3 +164,37 @@ def test_casio_rules_platforms_and_discount_integrity():
     assert "Tech & Storage" in inactive_categories
 
 
+@pytest.mark.asyncio
+async def test_radar_deduplicates_across_rules_and_uses_24h_cooldown(mock_db, mock_notifier):
+    """Overlapping Casio rules notify at most once per scan pass and enforce 24h same-price cooldown."""
+    test_settings = Settings(telegram_bot_token="tok", telegram_chat_id="123")
+    radar = StealRadar(test_settings, db=mock_db, notifier=mock_notifier)
+
+    r_50 = RadarRule(name="Rule 50%", category="Watches", query="g-shock", brand="Casio", platforms=["casio"], min_discount=50.0, is_active=True)
+    r_70 = RadarRule(name="Rule 70%", category="Watches", query="casio watch", brand="Casio", platforms=["casio"], min_discount=70.0, is_active=True)
+
+    deal = {
+        "title": "Casio G-Shock GBD-300-9DR Watch",
+        "price": 3899.0,
+        "mrp": 12995.0,
+        "discount_percent": 70.0,
+        "in_stock": True,
+        "url": "https://casiostore.bhawar.com/products/gbd-300?srsltid=tracking123",
+        "family": "G-Shock",
+    }
+
+    with patch("radar.DEFAULT_RADAR_RULES", [r_50, r_70]), \
+         patch("radar.SUPERCOIN_CATEGORY_RULES", []), \
+         patch("scrapers.casio.CasioScraper.scan_catalog_deals", AsyncMock(return_value=[dict(deal)])):
+        total = await radar.scan_all(only_platforms=["casio"])
+        assert total == 1
+        mock_notifier.send_message.assert_awaited_once()
+        mock_db.is_deal_recently_notified.assert_awaited_once_with(
+            "https://casiostore.bhawar.com/products/gbd-300",
+            hours=24,
+            current_price=3899.0,
+        )
+        mock_db.log_deal_alert.assert_awaited_once()
+        assert mock_db.log_deal_alert.call_args.kwargs["product_url"] == "https://casiostore.bhawar.com/products/gbd-300"
+
+

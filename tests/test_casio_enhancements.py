@@ -378,3 +378,134 @@ async def test_probe_vip_watches_fires_alert_when_target_met():
         assert alerts_sent >= 1
         mock_tracker.notifier.send_telegram.assert_called()
 
+
+def test_casio_silent_verify_ignores_related_carousel_and_0pct_member_price(casio_scraper):
+    """Exact GWR-B3000A-2A regression: never pull ₹14,995 from You May Also Like cards or invent MRP."""
+    from bs4 import BeautifulSoup
+
+    html = """
+    <html><body>
+      <product-info>
+        <section class="product__info-container">
+          <h1 class="product__title">GWR-B3000A-2A</h1>
+          <div class="silent-price-wrap">
+            <span>₹ 72,995</span>
+            <strong>MRP ₹ 72,995 Member Price</strong>
+          </div>
+          <button type="submit" name="add" class="product-form__submit">Add to cart</button>
+        </section>
+      </product-info>
+      <product-recommendations>
+        <div class="card__information">
+          <div class="card-information">
+            <div class="price sw-card-price font-regular price--sold-out">
+              <div class="price__sale">
+                <s class="price-item price-item--regular">MRP ₹ 14,995</s>
+                <span class="price-item price-item--sale price-item--last">₹ 14,995</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </product-recommendations>
+    </body></html>
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    assert casio_scraper._extract_price(soup) == 72995.0
+    assert casio_scraper._extract_stock(soup) is True
+
+    product_json = {
+        "handle": "gwr-b3000a-2adr",
+        "title": "GWR-B3000A-2A",
+        "tags": ["silent_sale_product"],
+        "variants": [{"id": 1, "price": "72995.00", "compare_at_price": None, "available": True}],
+    }
+    assert (
+        casio_scraper._extract_silent_sale_deal(
+            html, product_json, "https://casiostore.bhawar.com/products/gwr-b3000a-2adr", min_discount=50.0
+        )
+        is None
+    )
+
+
+def test_casio_silent_verify_genuine_member_wrap_and_soldout_guard(casio_scraper):
+    """Real .silent-price-wrap member discounts extract cleanly, while unavailable JSON variants are rejected."""
+    from bs4 import BeautifulSoup
+
+    html = """
+    <html><body>
+      <product-info>
+        <section class="product__info-container">
+          <h1 class="product__title">GWR-B3000A-2A</h1>
+          <div class="silent-price-wrap">
+            <span>₹ 19,995</span>
+            <strong>MRP ₹ 72,995 Member Price</strong>
+          </div>
+          <button type="submit" name="add" class="product-form__submit">Add to cart</button>
+        </section>
+      </product-info>
+      <product-recommendations>
+        <div class="card__information">Sold out Out of stock</div>
+      </product-recommendations>
+    </body></html>
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    assert casio_scraper._extract_price(soup) == 19995.0
+    assert casio_scraper._extract_stock(soup) is True
+
+    avail_prod = {
+        "handle": "gwr-b3000a-2adr",
+        "title": "GWR-B3000A-2A",
+        "tags": ["silent_sale_product"],
+        "variants": [{"id": 1, "price": "72995.00", "available": True}],
+    }
+    deal = casio_scraper._extract_silent_sale_deal(
+        html, avail_prod, "https://casiostore.bhawar.com/products/gwr-b3000a-2adr", min_discount=50.0
+    )
+    assert deal is not None
+    assert deal["price"] == 19995.0
+    assert deal["mrp"] == 72995.0
+    assert deal["discount_percent"] == 72.6
+
+    sold_out_prod = {
+        "handle": "gwr-b3000a-2adr",
+        "title": "GWR-B3000A-2A",
+        "tags": ["silent_sale_product"],
+        "variants": [{"id": 1, "price": "72995.00", "available": False}],
+    }
+    assert (
+        casio_scraper._extract_silent_sale_deal(
+            html, sold_out_prod, "https://casiostore.bhawar.com/products/gwr-b3000a-2adr", min_discount=50.0
+        )
+        is None
+    )
+
+
+def test_casio_silent_verify_ignores_dawn_0pct_hidden_price_sale_block(casio_scraper):
+    """Shopify Dawn renders hidden div.price__sale without .price--on-sale/.price--silent-off; must not fake discounts."""
+    html = """
+    <product-info>
+      <section class="product__info-container">
+        <div class="price sw-card-price font-regular">
+          <div class="price__regular"><span class="price-item price-item--regular">MRP ₹ 14,995</span></div>
+          <div class="price__sale">
+            <s class="price-item price-item--regular">MRP ₹ 14,995</s>
+            <span class="price-item price-item--sale">₹ 14,995</span>
+          </div>
+        </div>
+        <button type="submit" name="add" class="product-form__submit">Add to cart</button>
+      </section>
+    </product-info>
+    """
+    prod = {
+        "handle": "dw-5000r-1adr",
+        "title": "DW-5000R-1A",
+        "tags": ["silent_sale_product"],
+        "variants": [{"id": 1, "price": "14995.00", "available": True}],
+    }
+    assert (
+        casio_scraper._extract_silent_sale_deal(
+            html, prod, "https://casiostore.bhawar.com/products/dw-5000r-1adr", min_discount=50.0
+        )
+        is None
+    )
+

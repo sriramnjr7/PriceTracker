@@ -41,6 +41,7 @@ logger = logging.getLogger("radar_daemon")
 
 async def deal_radar_loop(radar: StealRadar, interval_seconds: int = 180):
     """Dedicated deal radar loop for Casio Bhawar, Flipkart Watches, Beauty, Perfumes & SuperCoins (70%+ OFF)."""
+    await asyncio.sleep(6)  # Stagger startup so concurrent loops don't spike RAM on 1GB VMs
     cycle_count = 0
     while True:
         cycle_count += 1
@@ -74,6 +75,7 @@ casio_deal_radar_loop = deal_radar_loop
 
 async def manual_tracker_loop(tracker: Tracker, interval_seconds: int = 120):
     """Checks custom products manually added by the user via Telegram Bot."""
+    await asyncio.sleep(12)  # Stagger startup to prevent simultaneous scraper/Chromium RAM spikes
     cycle_count = 0
     while True:
         cycle_count += 1

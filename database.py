@@ -320,13 +320,13 @@ class Database:
             if last_price is not None and current_price < (last_price - 2.0):
                 return False
 
-        # Determine interval modifier: defaults to 20 minutes if neither is specified
+        # Determine interval modifier: defaults to 24 hours if neither is specified
         if minutes is not None:
             modifier = f"-{minutes} minutes"
         elif hours is not None:
             modifier = f"-{hours} hours"
         else:
-            modifier = "-20 minutes"
+            modifier = "-24 hours"
 
         cursor2 = await self.conn.execute(
             "SELECT id FROM deal_alerts_log WHERE product_url = ? AND datetime(notified_at) >= datetime('now', ?) LIMIT 1",

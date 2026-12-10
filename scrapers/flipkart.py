@@ -16,7 +16,7 @@ from urllib.parse import quote_plus
 from bs4 import BeautifulSoup
 from playwright.async_api import async_playwright
 
-from .base import BaseScraper, ScrapeResult, browser_session_lock, launch_chromium
+from .base import BaseScraper, ScrapeResult, browser_session_lock, is_browser_fallback_disabled, launch_chromium
 
 logger = logging.getLogger(__name__)
 
@@ -355,10 +355,11 @@ class FlipkartScraper(BaseScraper):
                 if '"NOTIFY_ME_V4"' in txt and '"BUY_NOW"' not in txt and '"CART_ADD"' not in txt:
                     return False
 
-        # 3. Explicit UI Out of Stock Badges & Banners (Do NOT scan full body to avoid customer review false positives)
+        # 3. Explicit UI Out of Stock Badges & Banners (ignore recommendation/similar cards)
         # Note: Regional pincode checks ("not deliverable in your location" / "isa:false") are skipped to capture all national deals.
-        stock_badge = soup.select_one(".z3htrc, ._16FRp0, ._3xgQrA, div._1V3wBu")
-        if stock_badge:
+        for stock_badge in soup.select(".z3htrc, ._16FRp0, ._3xgQrA, div._1V3wBu"):
+            if self._is_in_non_product_card(stock_badge):
+                continue
             b_txt = stock_badge.get_text(" ", strip=True).lower()
             if any(bad in b_txt for bad in ("currently unavailable", "out of stock", "sold out", "temporarily unavailable")):
                 return False
@@ -690,7 +691,7 @@ class FlipkartScraper(BaseScraper):
             soup = BeautifulSoup(html, "html.parser")
             cards = soup.select("div[data-id]")
 
-        if not cards and not (os.getenv("CI") or os.getenv("GITHUB_ACTIONS") or os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME")):
+        if not cards and not is_browser_fallback_disabled():
             try:
                 async with browser_session_lock():
                     async with async_playwright() as p:

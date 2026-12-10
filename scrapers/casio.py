@@ -55,71 +55,124 @@ class CasioScraper(BaseScraper):
 
     def _get_product_container(self, soup: BeautifulSoup) -> Any:
         """Find the main product container to avoid capturing related/recommended products."""
-        return (
-            soup.select_one("product-info")
-            or soup.select_one(".product__info-container")
-            or soup.select_one(".product__info-wrapper")
-            or soup.select_one(".product-single__meta")
-            or soup.select_one("form[action*='/cart/add']")
-            or soup
-        )
+        return self._scope_product_container(soup)
+
+    @staticmethod
+    def _has_available_variant(product: dict[str, Any]) -> bool:
+        """Return True unless product has explicit Shopify variants and all are unavailable."""
+        variants = product.get("variants") or []
+        if not variants:
+            return True
+        return any(bool(v.get("available", False)) for v in variants)
+
+    def _parse_silent_price_wrap(self, wrap: Any) -> tuple[Optional[float], Optional[float]]:
+        """Extract (sale_or_member_price, mrp) from Bhawar's .silent-price-wrap block."""
+        if not wrap or self._is_in_non_product_card(wrap):
+            return None, None
+        txt = wrap.get_text(" ", strip=True)
+        all_vals = [
+            float(m.replace(",", ""))
+            for m in re.findall(r"(?:₹|Rs\.?|INR)\s*([0-9][0-9,]*(?:\.[0-9]+)?)", txt, re.I)
+        ]
+        all_vals = [v for v in all_vals if v > 0]
+        if not all_vals:
+            return None, None
+
+        mrp_match = re.search(r"mrp\s*[:\-]?\s*(?:₹|Rs\.?|INR)\s*([0-9][0-9,]*(?:\.[0-9]+)?)", txt, re.I)
+        if mrp_match:
+            reg_p = float(mrp_match.group(1).replace(",", ""))
+            non_mrp = [v for v in all_vals if abs(v - reg_p) > 0.01]
+            sale_p = non_mrp[0] if non_mrp else (all_vals[0] if len(all_vals) > 1 else reg_p)
+            return sale_p, reg_p
+
+        if len(all_vals) >= 2:
+            return min(all_vals), max(all_vals)
+        return all_vals[0], None
 
     def _extract_stock(self, soup: BeautifulSoup) -> bool:
-        """Check primary product purchase button state for accurate stock detection."""
+        """Check primary product purchase button/info strictly within hero container (never related carousels)."""
         container = self._get_product_container(soup)
 
-        # 1. Product Form Submit Button
-        btn = container.select_one('button[name="add"], .product-form__submit, button.product__submit, .sticky-add-btn')
-        if btn:
-            if btn.has_attr("disabled"):
-                return False
+        # 1. Canonical Shopify Product Form submit button inside product container
+        btn_selectors = (
+            'button[name="add"], .product-form__submit, button[id*="ProductSubmitButton"], '
+            'button.product__submit__add, button.product__submit, button[data-main-add-to-cart-btn], .sticky-add-btn'
+        )
+        for btn in container.select(btn_selectors):
+            if self._is_in_non_product_card(btn):
+                continue
+            is_disabled = btn.has_attr("disabled") or "disabled" in (btn.get("class") or [])
             btn_text = btn.get_text(" ", strip=True).lower()
-            if any(k in btn_text for k in ("sold out", "out of stock", "unavailable")):
+            if is_disabled or any(kw in btn_text for kw in self.out_of_stock_keywords):
                 return False
-            return True
+            if "add to cart" in btn_text or "buy now" in btn_text or btn.get("name") == "add":
+                return True
 
-        # 2. Check for explicit Sold Out badge inside product info container
-        prod_info = container.select_one('.product__info-container, .product-single__meta, form[action*="/cart/add"]') or container
-        info_text = prod_info.get_text(" ", strip=True).lower()
-        if "sold out" in info_text or "out of stock" in info_text:
-            return False
+        # 2. Explicit out-of-stock markers inside clean product info container (strip recommendation blocks first)
+        prod_info = None
+        for sel in (".product__info-container", ".product-single__meta", ".product-single", ".product", 'form[action*="/cart/add"]'):
+            cand = container.select_one(sel)
+            if cand and not self._is_in_non_product_card(cand):
+                prod_info = cand
+                break
+        prod_info = prod_info or container
+        if prod_info:
+            clean_texts = [
+                el.get_text(" ", strip=True).lower()
+                for el in prod_info.find_all(["div", "span", "p", "button"], recursive=True)
+                if not self._is_in_non_product_card(el)
+            ] if prod_info is soup else [prod_info.get_text(" ", strip=True).lower()]
+            joined = " ".join(clean_texts)
+            if any(kw in joined for kw in ("sold out", "out of stock", "currently unavailable")):
+                return False
 
-        # 3. Fallback to schema JSON-LD or meta tags
+        # 3. Fallback to Schema.org JSON-LD availability
         for script in soup.find_all("script", type=lambda t: t and ("ld+json" in t or "json" in t)):
             txt = script.string or script.get_text() or ""
-            if "InStock" in txt:
-                return True
             if "OutOfStock" in txt:
                 return False
+            if "InStock" in txt:
+                return True
 
-        return True
+        return super()._extract_stock(container) if container is not soup else True
 
     def _extract_price(self, soup: BeautifulSoup) -> Optional[float]:
-        """Extract selling price, prioritizing member silent sale discounts and modern Shopify theme."""
+        """Extract selling price strictly from hero product container (never related carousel cards)."""
         container = self._get_product_container(soup)
 
-        # 1. Check if the primary product price box indicates an active sale
-        price_box = container.select_one(".price")
-        if price_box and "price--on-sale" in price_box.get("class", []):
-            sale_el = price_box.select_one(".price-item--sale, .price-item--last")
-            if sale_el:
-                val = self.clean_price(sale_el.get_text(" ", strip=True))
-                if val is not None and val > 0:
-                    return val
-
-        # 2. If not on sale, extract regular price from the main product price container
+        # 1. Clean .price box inside product container
+        price_box = next(
+            (pb for pb in container.select(".price") if not self._is_in_non_product_card(pb)),
+            None,
+        )
         if price_box:
+            pb_classes = price_box.get("class") or []
+            if "price--on-sale" in pb_classes or "price--silent-off" in pb_classes:
+                for sale_el in price_box.select(".price-item--sale, .price-item--last"):
+                    if sale_el.name in ("s", "del") or sale_el.find_parent(("s", "del")):
+                        continue
+                    val = self.clean_price(sale_el.get_text(" ", strip=True))
+                    if val is not None and val > 0:
+                        return val
+
             reg_el = price_box.select_one(".price__regular .price-item--regular, .price-item--regular")
             if reg_el:
                 val = self.clean_price(reg_el.get_text(" ", strip=True))
                 if val is not None and val > 0:
                     return val
 
-        # 3. Fallback through price_selectors scoped to container
+        # 2. Bhawar member/corporate silent-price-wrap inside hero container
+        for wrap in container.select(".silent-price-wrap"):
+            sale_p, reg_p = self._parse_silent_price_wrap(wrap)
+            if sale_p and sale_p > 0:
+                return sale_p
+            if reg_p and reg_p > 0:
+                return reg_p
+
+        # 3. Fallback through price_selectors strictly scoped out of related/card containers
         for selector in self.price_selectors:
             for node in container.select(selector):
-                # Avoid strike-through MRP elements when on-sale
-                if node.name == "s" or node.find_parent("s"):
+                if self._is_in_non_product_card(node) or node.name in ("s", "del") or node.find_parent(("s", "del")):
                     continue
                 val = self.clean_price(node.get_text(" ", strip=True))
                 if val is not None and val > 0:
@@ -131,6 +184,10 @@ class CasioScraper(BaseScraper):
     _loop_auth_clients: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]" = weakref.WeakKeyDictionary()
     _loop_auth_locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = weakref.WeakKeyDictionary()
     _rate_limited_until: float = 0.0
+    _silent_probe_cache: dict[str, tuple[float, Optional[dict[str, Any]]]] = {}
+    _MAX_SILENT_PROBES_PER_SCAN: int = 20
+    _SILENT_MISS_TTL_SECS: float = 900.0
+    _SILENT_HIT_TTL_SECS: float = 120.0
 
     @classmethod
     def is_rate_limited(cls) -> bool:
@@ -504,59 +561,168 @@ class CasioScraper(BaseScraper):
 
         return family, formatted_title
 
+    def _best_variant_json_deal(
+        self,
+        product: dict[str, Any],
+        product_url: str,
+        min_discount: float,
+    ) -> Optional[dict[str, Any]]:
+        """Return best available JSON variant discount dict for a Bhawar Shopify product, or None."""
+        tags = product.get("tags", [])
+        handle = product.get("handle", "")
+        fam, title = self._classify_casio_watch(product.get("title", ""), tags, handle)
+        best: Optional[dict[str, Any]] = None
+
+        for v in product.get("variants", []):
+            if not bool(v.get("available", False)):
+                continue
+            price = float(v.get("price", 0))
+            compare_at = float(v.get("compare_at_price") or price)
+            if price > 0 and compare_at > price:
+                disc = round(((compare_at - price) / compare_at * 100.0), 1)
+                if disc >= min_discount and (best is None or disc > best["discount_percent"]):
+                    best = {
+                        "title": title,
+                        "price": price,
+                        "mrp": compare_at,
+                        "discount_percent": disc,
+                        "in_stock": True,
+                        "url": product_url,
+                        "family": fam,
+                        "is_silent_sale": False,
+                    }
+        return best
+
+    def _extract_silent_sale_deal(
+        self,
+        html: str,
+        product: dict[str, Any],
+        product_url: str,
+        min_discount: float,
+    ) -> Optional[dict[str, Any]]:
+        """Extract a verified member/silent discount strictly from the primary product container."""
+        if not self._has_available_variant(product):
+            return None
+
+        soup = BeautifulSoup(html, "html.parser")
+        if not self._extract_stock(soup):
+            return None
+
+        container = self._get_product_container(soup)
+        sale_p: Optional[float] = None
+        reg_p: Optional[float] = None
+
+        # 1. Primary Bhawar member block (.silent-price-wrap)
+        for wrap in container.select(".silent-price-wrap"):
+            if self._is_in_non_product_card(wrap):
+                continue
+            sale_p, reg_p = self._parse_silent_price_wrap(wrap)
+            if sale_p is not None:
+                break
+
+        # 2. Primary Shopify price block — require explicit sale/silent modifier class
+        price_box = next(
+            (pb for pb in container.select(".price") if not self._is_in_non_product_card(pb)),
+            None,
+        )
+        if sale_p is None and price_box is not None:
+            pb_classes = set(price_box.get("class") or [])
+            if "price--on-sale" in pb_classes or "price--silent-off" in pb_classes:
+                for el in price_box.select(".price-item--sale, .price-item--last"):
+                    if el.name in ("s", "del") or el.find_parent(("s", "del")):
+                        continue
+                    v = self.clean_price(el.get_text(" ", strip=True))
+                    if v and v > 0:
+                        sale_p = v
+                        break
+                for el in price_box.select("s.price-item--regular, del.price-item--regular, .price__regular .price-item--regular, .price-item--regular"):
+                    v = self.clean_price(el.get_text(" ", strip=True))
+                    if v and v > 0:
+                        reg_p = v
+                        break
+
+        # 3. Minimal HTML fallback only when neither .silent-price-wrap nor .price box exists in container
+        if sale_p is None and price_box is None:
+            for el in container.select(".price-item--sale, .price-item--last"):
+                if self._is_in_non_product_card(el) or el.name in ("s", "del") or el.find_parent(("s", "del")):
+                    continue
+                v = self.clean_price(el.get_text(" ", strip=True))
+                if v and v > 0:
+                    sale_p = v
+                    break
+            for el in container.select("s.price-item--regular, del.price-item--regular, .price-item--regular"):
+                if self._is_in_non_product_card(el):
+                    continue
+                v = self.clean_price(el.get_text(" ", strip=True))
+                if v and v > 0:
+                    reg_p = v
+                    break
+
+        # Strictly require an observed regular MRP > sale price on the hero product itself.
+        if not (sale_p and reg_p and reg_p > sale_p > 0):
+            return None
+
+        disc = round(((reg_p - sale_p) / reg_p * 100.0), 1)
+        if disc < min_discount:
+            return None
+
+        tags = product.get("tags", [])
+        handle = product.get("handle", "")
+        fam, title = self._classify_casio_watch(product.get("title", ""), tags, handle)
+        return {
+            "title": title,
+            "price": sale_p,
+            "mrp": reg_p,
+            "discount_percent": disc,
+            "in_stock": True,
+            "url": product_url,
+            "family": fam,
+            "is_silent_sale": True,
+        }
+
     async def scan_catalog_deals(self, min_discount: float = 0.0) -> List[dict[str, Any]]:
         """Sweep all pages of the Bhawar catalog plus silent-sale/promotional collections."""
         if self.is_rate_limited():
             return []
         deals_map: dict[str, dict[str, Any]] = {}
+        probed_silent_urls: set[str] = set()
+        silent_probes_used = 0
+        use_probe_cache = not bool(os.getenv("PYTEST_CURRENT_TEST"))
         headers = {"User-Agent": self._random_user_agent()}
 
         async with httpx.AsyncClient(timeout=20) as client:
-            # 1. Sweep dedicated discount and clearance hubs first
             auth_client = await self._get_authenticated_client()
             sem = asyncio.Semaphore(2)
 
-            # Dedicated silent-sale hubs where discounts require customer session verification
             silent_hubs = [
                 "silent-sale",
                 "silent-sale-products",
                 "limited-sale",
                 "silentoffer",
                 "corporate-discount",
-                "promotional-watches",
+                "top-5-sku",
                 "sale-products",
                 "raksha-bandhan-special",
-                "top-5-sku",
+                "promotional-watches",
             ]
-            
-            async def _verify_silent_prod(p):
+
+            async def _verify_silent_prod(p: dict[str, Any]) -> Optional[dict[str, Any]]:
+                nonlocal silent_probes_used
                 handle = p.get("handle", "")
+                if not handle:
+                    return None
                 product_url = f"https://casiostore.bhawar.com/products/{handle}"
                 if product_url in deals_map:
                     return None
+
+                json_deal = self._best_variant_json_deal(p, product_url, min_discount)
+                if json_deal:
+                    return json_deal
+
+                if product_url in probed_silent_urls or not self._has_available_variant(p):
+                    return None
+
                 tags = p.get("tags", [])
-                fam, title = self._classify_casio_watch(p.get("title", ""), tags, handle)
-
-                # 1. First check if any variant in the JSON has an explicit discount & available
-                for v in p.get("variants", []):
-                    price = float(v.get("price", 0))
-                    compare_at = float(v.get("compare_at_price") or price)
-                    available = bool(v.get("available", False))
-                    if available and price > 0 and compare_at > price:
-                        disc = round(((compare_at - price) / compare_at * 100.0), 1)
-                        if disc >= min_discount:
-                            return {
-                                "title": title,
-                                "price": price,
-                                "mrp": compare_at,
-                                "discount_percent": disc,
-                                "in_stock": True,
-                                "url": product_url,
-                                "family": fam,
-                                "is_silent_sale": False,
-                            }
-
-                # 2. Only probe authenticated storefront HTML if product explicitly has silent-sale/member tags
                 tags_str = " ".join(str(t).lower() for t in tags)
                 is_silent_candidate = (
                     any(k in tags_str for k in ("silent", "cobr", "secret", "member"))
@@ -565,53 +731,43 @@ class CasioScraper(BaseScraper):
                 if not is_silent_candidate:
                     return None
 
+                probed_silent_urls.add(product_url)
+                now_mono = time.monotonic()
+                if use_probe_cache and product_url in self._silent_probe_cache:
+                    cached_ts, cached_deal = self._silent_probe_cache[product_url]
+                    ttl = self._SILENT_HIT_TTL_SECS if cached_deal else self._SILENT_MISS_TTL_SECS
+                    if (now_mono - cached_ts) < ttl:
+                        if cached_deal and float(cached_deal.get("discount_percent", 0)) >= min_discount:
+                            return dict(cached_deal)
+                        return None
+
+                if use_probe_cache and silent_probes_used >= self._MAX_SILENT_PROBES_PER_SCAN:
+                    return None
+                silent_probes_used += 1
+
                 async with sem:
+                    if self.is_rate_limited():
+                        return None
                     try:
-                        await asyncio.sleep(0.5)
+                        await asyncio.sleep(0.35)
                         resp = await self._safe_get(auth_client, product_url)
                         if resp and resp.status_code == 200:
-                            soup = BeautifulSoup(resp.text, "html.parser")
-                            if not self._extract_stock(soup):
-                                return None
-
-                            sale_el = soup.select_one(
-                                ".price--silent-off .price-item--sale, .price--on-sale .price-item--sale, .price__sale .price-item--sale, .price-item--sale"
-                            )
-                            reg_el = soup.select_one(
-                                ".price--silent-off .price-item--regular, .price__sale .price-item--regular, .price__regular .price-item--regular, s.price-item, .price-item--regular"
-                            )
-                            sale_p = self.clean_price(sale_el.get_text()) if sale_el else None
-                            reg_p = self.clean_price(reg_el.get_text()) if reg_el else None
-
-                            # If regular price not explicitly separated in HTML, fall back to variant baseline price
-                            if sale_p and (not reg_p or reg_p <= sale_p):
-                                for v in p.get("variants", []):
-                                    v_p = float(v.get("price", 0))
-                                    if v_p > sale_p:
-                                        reg_p = v_p
-                                        break
-
-                            if sale_p and reg_p and reg_p > sale_p:
-                                d = round(((reg_p - sale_p) / reg_p * 100.0), 1)
-                                if d >= min_discount:
-                                    return {
-                                        "title": title,
-                                        "price": sale_p,
-                                        "mrp": reg_p,
-                                        "discount_percent": d,
-                                        "in_stock": True,
-                                        "url": product_url,
-                                        "family": fam,
-                                        "is_silent_sale": True,
-                                    }
+                            found = self._extract_silent_sale_deal(resp.text, p, product_url, 0.0)
+                            if use_probe_cache:
+                                self._silent_probe_cache[product_url] = (time.monotonic(), dict(found) if found else None)
+                            if found and float(found.get("discount_percent", 0)) >= min_discount:
+                                return found
                     except Exception as exc:
                         logger.debug("[casio] silent verify error for %s: %s", product_url, exc)
                 return None
 
+            # 1. Sweep dedicated silent/promo hubs with bounded chunking to protect 1GB VM memory
             for hub in silent_hubs:
                 if self.is_rate_limited():
                     return list(deals_map.values())
                 try:
+                    if not os.getenv("PYTEST_CURRENT_TEST"):
+                        await asyncio.sleep(0.35)
                     r = await self._safe_get(
                         client,
                         f"https://casiostore.bhawar.com/collections/{hub}/products.json?limit=250",
@@ -619,22 +775,22 @@ class CasioScraper(BaseScraper):
                     )
                     if r and r.status_code == 200:
                         prods = r.json().get("products", [])
-                        verified_deals = await asyncio.gather(*(_verify_silent_prod(p) for p in prods))
-                        for vd in verified_deals:
-                            if vd and vd["url"] not in deals_map:
-                                deals_map[vd["url"]] = vd
+                        for i in range(0, len(prods), 12):
+                            if self.is_rate_limited():
+                                break
+                            chunk = prods[i : i + 12]
+                            verified_deals = await asyncio.gather(*(_verify_silent_prod(p) for p in chunk))
+                            for vd in verified_deals:
+                                if vd and vd["url"] not in deals_map:
+                                    deals_map[vd["url"]] = vd
                 except Exception as exc:
                     logger.debug("[casio] silent hub %s error: %s", hub, exc)
 
-            # 2. Sweep other promotional collections with standard JSON variant discounts and silent-sale tags
+            # 2. Sweep remaining category collections (skip hubs already scanned above)
             promo_hubs = [
-                "sale-products",
-                "promotional-watches",
-                "limited-sale",
                 "g-shock",
                 "edifice-watches",
                 "casio-vintage",
-                "silentoffer",
                 "g-shock-new-collection",
                 "casio",
             ]
@@ -642,6 +798,8 @@ class CasioScraper(BaseScraper):
                 if self.is_rate_limited():
                     return list(deals_map.values())
                 try:
+                    if not os.getenv("PYTEST_CURRENT_TEST"):
+                        await asyncio.sleep(0.35)
                     r = await self._safe_get(
                         client,
                         f"https://casiostore.bhawar.com/collections/{hub}/products.json?limit=250",
@@ -653,35 +811,21 @@ class CasioScraper(BaseScraper):
                         for p in prods:
                             handle = p.get("handle", "")
                             product_url = f"https://casiostore.bhawar.com/products/{handle}"
-                            if product_url in deals_map:
+                            if not handle or product_url in deals_map:
                                 continue
-                            tags = p.get("tags", [])
-                            # If tagged specifically for silent/secret sale, queue up to 3 for storefront check
-                            tags_str = " ".join(str(t).lower() for t in tags)
+
+                            json_deal = self._best_variant_json_deal(p, product_url, min_discount)
+                            if json_deal:
+                                deals_map[product_url] = json_deal
+                                continue
+
+                            if product_url in probed_silent_urls or not self._has_available_variant(p):
+                                continue
+                            tags_str = " ".join(str(t).lower() for t in p.get("tags", []))
                             if any(k in tags_str for k in ("silent", "cobr", "secret", "member")):
                                 if len(silent_candidates) < 3:
                                     silent_candidates.append(p)
-                                continue
 
-                            fam, title = self._classify_casio_watch(p.get("title", ""), tags, handle)
-                            for v in p.get("variants", []):
-                                if not bool(v.get("available", False)):
-                                    continue
-                                price = float(v.get("price", 0))
-                                compare_at = float(v.get("compare_at_price") or price)
-                                if price > 0 and compare_at > price:
-                                    disc = round(((compare_at - price) / compare_at * 100.0), 1)
-                                    if disc >= min_discount:
-                                        deals_map[product_url] = {
-                                            "title": title,
-                                            "price": price,
-                                            "mrp": compare_at,
-                                            "discount_percent": disc,
-                                            "in_stock": True,
-                                            "url": product_url,
-                                            "family": fam,
-                                            "is_silent_sale": False,
-                                        }
                         if silent_candidates:
                             v_deals = await asyncio.gather(*(_verify_silent_prod(p) for p in silent_candidates))
                             for vd in v_deals:
@@ -697,6 +841,8 @@ class CasioScraper(BaseScraper):
                 if self.is_rate_limited():
                     return list(deals_map.values())
                 try:
+                    if not os.getenv("PYTEST_CURRENT_TEST"):
+                        await asyncio.sleep(0.35)
                     r = await self._safe_get(
                         client,
                         f"https://casiostore.bhawar.com/collections/all/products.json?limit=250&page={page}",
@@ -711,37 +857,21 @@ class CasioScraper(BaseScraper):
                     for p in prods:
                         handle = p.get("handle", "")
                         product_url = f"https://casiostore.bhawar.com/products/{handle}"
-                        if product_url in deals_map:
+                        if not handle or product_url in deals_map:
                             continue
-                        tags = p.get("tags", [])
-                        tags_str = " ".join(str(t).lower() for t in tags)
+
+                        json_deal = self._best_variant_json_deal(p, product_url, min_discount)
+                        if json_deal:
+                            deals_map[product_url] = json_deal
+                            continue
+
+                        if product_url in probed_silent_urls or not self._has_available_variant(p):
+                            continue
+                        tags_str = " ".join(str(t).lower() for t in p.get("tags", []))
                         if any(k in tags_str for k in ("silent", "cobr", "secret", "member")):
                             if len(silent_candidates) < 3:
                                 silent_candidates.append(p)
-                            continue
 
-                        family, formatted_title = self._classify_casio_watch(
-                            p.get("title", ""), tags, handle
-                        )
-                        for v in p.get("variants", []):
-                            price = float(v.get("price", 0))
-                            compare_at = float(v.get("compare_at_price") or price)
-                            available = bool(v.get("available", False))
-                            if not available:
-                                continue
-                            if price > 0 and compare_at > price:
-                                disc = round(((compare_at - price) / compare_at * 100.0), 1)
-                                if disc >= min_discount:
-                                    deals_map[product_url] = {
-                                        "title": formatted_title,
-                                        "price": price,
-                                        "mrp": compare_at,
-                                        "discount_percent": disc,
-                                        "in_stock": available,
-                                        "url": product_url,
-                                        "family": family,
-                                        "is_silent_sale": False,
-                                    }
                     if silent_candidates:
                         v_deals = await asyncio.gather(*(_verify_silent_prod(p) for p in silent_candidates))
                         for vd in v_deals:
@@ -760,7 +890,6 @@ class CasioScraper(BaseScraper):
         """Fetch all products in a collection via paginated JSON with automatic 429 backoff."""
         if self.is_rate_limited():
             return []
-        c_low = collection_handle.lower()
         deals_map: dict[str, dict[str, Any]] = {}
         headers = {
             "User-Agent": self._random_user_agent(),
@@ -768,102 +897,73 @@ class CasioScraper(BaseScraper):
             "Accept-Language": "en-IN,en;q=0.9",
         }
 
-        # Scan collection via official Shopify products.json endpoint (limit=250 covers entire collection in 1 request)
         page = 1
         max_pages = 1
         try:
             async with httpx.AsyncClient(timeout=10, follow_redirects=True) as client:
                 while page <= max_pages:
                     json_url = f"https://casiostore.bhawar.com/collections/{collection_handle}/products.json?limit=250&page={page}"
-
-                    # Fetch with automatic 429 backoff
                     r = await self._safe_get(client, json_url, headers=headers)
-
                     if not r or r.status_code != 200:
                         break
 
-                    data = r.json()
-                    products = data.get("products", [])
+                    products = r.json().get("products", [])
                     if not products:
                         break
 
                     silent_candidates = []
                     for p in products:
-                        title = p.get("title", "")
                         handle = p.get("handle", "")
-                        tags = p.get("tags", [])
+                        if not handle:
+                            continue
                         product_url = f"https://casiostore.bhawar.com/products/{handle}"
                         if product_url in deals_map:
                             continue
-                        family, formatted_title = self._classify_casio_watch(title, tags, handle)
-                        has_variant_deal = False
-                        for v in p.get("variants", []):
-                            price = float(v.get("price", 0))
-                            compare_at = float(v.get("compare_at_price") or price)
-                            available = bool(v.get("available", False))
-                            discount = (
-                                ((compare_at - price) / compare_at * 100.0)
-                                if compare_at > price and compare_at > 0
-                                else 0.0
-                            )
 
-                            if available and discount >= min_discount:
-                                deals_map[product_url] = {
-                                    "title": formatted_title,
-                                    "price": price,
-                                    "mrp": compare_at,
-                                    "discount_percent": discount,
-                                    "in_stock": available,
-                                    "url": product_url,
-                                    "family": family,
-                                }
-                                has_variant_deal = True
-                                break
+                        json_deal = self._best_variant_json_deal(p, product_url, min_discount)
+                        if json_deal:
+                            deals_map[product_url] = json_deal
+                            continue
 
-                        if not has_variant_deal and any("silent" in str(t).lower() for t in tags):
+                        if min_discount <= 0.0 and self._has_available_variant(p):
+                            tags = p.get("tags", [])
+                            family, formatted_title = self._classify_casio_watch(p.get("title", ""), tags, handle)
+                            for v in p.get("variants", []):
+                                if not bool(v.get("available", False)):
+                                    continue
+                                price = float(v.get("price", 0))
+                                compare_at = float(v.get("compare_at_price") or price)
+                                if price > 0:
+                                    deals_map[product_url] = {
+                                        "title": formatted_title,
+                                        "price": price,
+                                        "mrp": compare_at,
+                                        "discount_percent": 0.0,
+                                        "in_stock": True,
+                                        "url": product_url,
+                                        "family": family,
+                                    }
+                                    break
+                        elif self._has_available_variant(p) and any(
+                            k in " ".join(str(t).lower() for t in p.get("tags", []))
+                            for k in ("silent", "cobr", "secret", "member")
+                        ):
                             silent_candidates.append(p)
 
-                    # Probe at most 3 silent candidates to maintain fast sub-second sweep performance
                     if silent_candidates:
                         top_candidates = silent_candidates[:3]
                         try:
                             auth_client = await asyncio.wait_for(self._get_authenticated_client(), timeout=5.0)
                             sem = asyncio.Semaphore(2)
 
-                            async def _verify_cand(cand):
+                            async def _verify_cand(cand: dict[str, Any]) -> Optional[dict[str, Any]]:
                                 h = cand.get("handle", "")
                                 p_url = f"https://casiostore.bhawar.com/products/{h}"
-                                f_fam, f_title = self._classify_casio_watch(
-                                    cand.get("title", ""), cand.get("tags", []), h
-                                )
                                 async with sem:
                                     try:
                                         r_prod = await asyncio.wait_for(self._safe_get(auth_client, p_url), timeout=4.0)
                                         if r_prod and r_prod.status_code == 200:
-                                            s_prod = BeautifulSoup(r_prod.text, "html.parser")
-                                            if not self._extract_stock(s_prod):
-                                                return None
-                                            s_el = s_prod.select_one(
-                                                ".price--silent-off .price-item--sale, .price--on-sale .price-item--sale, .price__sale .price-item--sale, .price-item--sale"
-                                            )
-                                            r_el = s_prod.select_one(
-                                                ".price--silent-off .price-item--regular, .price__sale .price-item--regular, .price__regular .price-item--regular, s.price-item, .price-item--regular"
-                                            )
-                                            s_price = self.clean_price(s_el.get_text()) if s_el else None
-                                            r_price = self.clean_price(r_el.get_text()) if r_el else None
-                                            if s_price and r_price and r_price > s_price:
-                                                disc_val = round(((r_price - s_price) / r_price * 100.0), 1)
-                                                if disc_val >= min_discount:
-                                                    return {
-                                                        "title": f_title,
-                                                        "price": s_price,
-                                                        "mrp": r_price,
-                                                        "discount_percent": disc_val,
-                                                        "in_stock": True,
-                                                        "url": p_url,
-                                                        "family": f_fam,
-                                                        "is_silent_sale": True,
-                                                    }
+                                            return self._extract_silent_sale_deal(r_prod.text, cand, p_url, min_discount)
                                     except Exception as exc:
                                         logger.debug("[casio] silent verify error for %s: %s", p_url, exc)
                                 return None
@@ -880,34 +980,3 @@ class CasioScraper(BaseScraper):
             logger.warning("[casio] collection JSON scan failed: %s", exc)
 
         return list(deals_map.values())
-
-    def _extract_stock(self, soup: BeautifulSoup) -> bool:
-        """Check for Add to Cart or Sold Out button with high precision."""
-        # 1. First priority: Target the canonical Shopify Product Form submit button
-        add_btn = soup.select_one(
-            'button[name="add"], .product-form__submit, button[id*="ProductSubmitButton"], button.product__submit__add, button[data-main-add-to-cart-btn], .sticky-add-btn'
-        )
-        if add_btn:
-            is_disabled = add_btn.has_attr("disabled") or "disabled" in add_btn.get("class", [])
-            btn_text = add_btn.get_text(" ", strip=True).lower()
-            if is_disabled or any(kw in btn_text for kw in self.out_of_stock_keywords):
-                return False
-            if "add to cart" in btn_text or "buy now" in btn_text:
-                return True
-
-        # 2. Check for explicit out-of-stock badges / messages inside product info container
-        prod_container = soup.select_one(".product__info-container, .product-single, .product")
-        if prod_container:
-            c_text = prod_container.get_text(" ", strip=True).lower()
-            if any(kw in c_text for kw in self.out_of_stock_keywords):
-                return False
-
-        # 3. Fallback to scanning buttons only (not arbitrary span/input tags)
-        for button in soup.find_all("button"):
-            text = button.get_text(" ", strip=True).lower()
-            if any(kw in text for kw in self.out_of_stock_keywords):
-                return False
-            if "add to cart" in text or "buy now" in text:
-                return True
-
-        return super()._extract_stock(soup)

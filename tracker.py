@@ -337,8 +337,8 @@ class Tracker:
             if product.target_price is not None and deal["price"] > product.target_price:
                 continue
 
-            # 20-minute de-duplication check
-            if await self.db.is_deal_recently_notified(deal["url"], minutes=20, current_price=deal["price"]):
+            # 24-hour de-duplication check (bypassed if price drops further by >= ₹2)
+            if await self.db.is_deal_recently_notified(deal["url"], hours=24, current_price=deal["price"]):
                 continue
 
             deal_msg = (
@@ -395,7 +395,7 @@ class Tracker:
             if product.target_price is not None and deal["price"] > product.target_price:
                 continue
 
-            if await self.db.is_deal_recently_notified(deal["url"], minutes=20, current_price=deal["price"]):
+            if await self.db.is_deal_recently_notified(deal["url"], hours=24, current_price=deal["price"]):
                 continue
 
             deal_msg = (
@@ -452,7 +452,7 @@ class Tracker:
             if product.target_price is not None and deal["price"] > product.target_price:
                 continue
 
-            if await self.db.is_deal_recently_notified(deal["url"], minutes=20, current_price=deal["price"]):
+            if await self.db.is_deal_recently_notified(deal["url"], hours=24, current_price=deal["price"]):
                 continue
 
             deal_msg = (

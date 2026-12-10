@@ -120,13 +120,15 @@ class GenesisPCScraper(BaseScraper):
         )
 
     def _extract_stock(self, soup: BeautifulSoup) -> bool:
-        """Check button state specifically instead of whole body text."""
-        btn = soup.select_one('button[name="add"], .product-form__submit, .add-to-cart')
-        if btn:
-            if btn.has_attr("disabled"):
+        """Check button state strictly inside hero product container instead of related cards or body text."""
+        scoped = self._scope_product_container(soup)
+        for btn in scoped.select('button[name="add"], .product-form__submit, .add-to-cart'):
+            if self._is_in_non_product_card(btn):
+                continue
+            if btn.has_attr("disabled") or "disabled" in (btn.get("class") or []):
                 return False
             btn_text = btn.get_text(" ", strip=True).lower()
             if any(k in btn_text for k in self.out_of_stock_keywords):
                 return False
             return True
-        return super()._extract_stock(soup)
+        return super()._extract_stock(scoped)

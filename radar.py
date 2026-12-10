@@ -18,7 +18,7 @@ from config import Settings, settings
 from database import Database, get_database
 from notifier import Notifier
 from radar_rules import DEFAULT_RADAR_RULES, SUPERCOIN_CATEGORY_RULES, RadarRule
-from scrapers import get_scraper
+from scrapers import get_scraper, normalize_product_url
 from scrapers.base import cleanup_orphan_browser_drivers
 
 logger = logging.getLogger("radar")
@@ -33,6 +33,7 @@ class StealRadar:
         self.notifier = notifier or Notifier(config)
         self.brand_validator = BrandValidator(allow_unknown=False)
         self._scan_casio_catalog_cache: Optional[tuple[float, list[dict[str, Any]]]] = None
+        self._pass_notified_deals: dict[str, float] = {}
 
     async def init(self) -> None:
         await self.db.initialize()
@@ -324,14 +325,22 @@ class StealRadar:
         )
 
         for deal in deals:
-            url = deal["url"]
+            raw_url = deal["url"]
+            try:
+                url = normalize_product_url(raw_url, platform=deal.get("platform"))
+            except Exception:
+                url = raw_url.strip().rstrip("/")
             eff_price = deal.get("effective_price", deal["price"])
             mrp = deal.get("mrp", eff_price)
             disc = deal.get("discount_percent", 0.0)
             coupon = deal.get("coupon_text")
 
-            # 1. Dynamic price-aware de-duplication cache (20-minute window, allows re-alerting on further drops)
-            if await self.db.is_deal_recently_notified(url, minutes=20, current_price=eff_price):
+            # 0. Same-pass cross-rule dedup guard (allows further >= ₹2 drop in same pass)
+            if url in self._pass_notified_deals and eff_price >= (self._pass_notified_deals[url] - 2.0):
+                continue
+
+            # 1. Dynamic price-aware 24-hour de-duplication cache (allows immediate re-alerting on further drops >= ₹2)
+            if await self.db.is_deal_recently_notified(url, hours=24, current_price=eff_price):
                 continue
 
             # 2. Fast instant deal alert (zero latency, no AI bottleneck so deals don't sell out)
@@ -374,6 +383,7 @@ class StealRadar:
                         supercoins_earned=sc_earned,
                         supercoin_ratio=sc_ratio,
                     )
+                    self._pass_notified_deals[url] = eff_price
                     alerts_sent += 1
                     logger.info("[radar] Dispatched steal alert for %s at ₹%s", deal["title"][:40], eff_price)
                 await asyncio.sleep(0.3)
@@ -432,6 +442,7 @@ class StealRadar:
         # Run lowest-min_discount Casio rules first so one scan_catalog_deals(50%) covers stricter >=70% rules
         rules = sorted(rules, key=lambda r: (0 if "casio" in r.platforms else 1, float(r.min_discount or 0.0)))
         self._scan_casio_catalog_cache = None
+        self._pass_notified_deals = {}
 
         try:
             for rule in rules:
@@ -459,6 +470,7 @@ class StealRadar:
                     await asyncio.sleep(random.uniform(1.0, 2.5))
         finally:
             self._scan_casio_catalog_cache = None
+            self._pass_notified_deals = {}
             cleanup_orphan_browser_drivers()
 
         logger.info("Radar scan complete. Dispatched %d new alert(s).", total_alerts)

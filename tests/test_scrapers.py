@@ -586,6 +586,58 @@ async def test_myntra_scan_deals_accepts_brands_list_and_disable_browser_fallbac
         mock_pw.assert_not_called()
 
 
+@pytest.mark.asyncio
+async def test_sibling_scrapers_ignore_related_cards_and_disable_browser_fallback(monkeypatch):
+    """Verify Computech/GameLoot/GenesisPC ignore related-card OOS text and Flipkart respects DISABLE_BROWSER_FALLBACK."""
+    woo_html = """
+    <html><body>
+      <div class="summary entry-summary">
+        <h1 class="product_title">Hero SSD 1TB</h1>
+        <p class="price"><span class="amount">₹5,499</span></p>
+        <button class="single_add_to_cart_button">Add to cart</button>
+      </div>
+      <section class="related products">
+        <div class="out-of-stock">Sold out - Out of stock</div>
+        <span class="amount">₹499</span>
+      </section>
+    </body></html>
+    """
+    for cls in (ComputechScraper, GameLootScraper):
+        sc = cls()
+        with patch.object(sc, "_static_fetch", AsyncMock(return_value=woo_html)):
+            res = await sc.scrape(f"https://{sc.platform}.in/product/hero-ssd/")
+            assert res.in_stock is True
+            assert res.price == 5499.0
+
+    genesis = GenesisPCScraper()
+    gen_html = """
+    <html><body>
+      <product-info>
+        <h1 class="product__title">Hero Mouse</h1>
+        <span class="price-item price-item--regular">₹2,999</span>
+        <button type="submit" name="add" class="product-form__submit">Add to cart</button>
+      </product-info>
+      <product-recommendations>
+        <div class="card__information">
+          <span class="price-item price-item--sale">₹299</span>
+          <button disabled>Sold out</button>
+        </div>
+      </product-recommendations>
+    </body></html>
+    """
+    res_g = genesis.parse(gen_html, "https://www.genesispc.in/products/hero-mouse")
+    assert res_g.in_stock is True
+    assert res_g.price == 2999.0
+
+    monkeypatch.setenv("DISABLE_BROWSER_FALLBACK", "1")
+    flipkart = FlipkartScraper()
+    with patch.object(flipkart, "_static_fetch", AsyncMock(return_value="<html><body></body></html>")), \
+         patch("scrapers.flipkart.async_playwright") as mock_fk_pw:
+        deals = await flipkart.scan_deals(query="casio", min_discount=50.0, brand="Casio")
+        assert deals == []
+        mock_fk_pw.assert_not_called()
+
+
 
 
 

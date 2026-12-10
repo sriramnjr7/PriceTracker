@@ -111,15 +111,15 @@ class GameLootScraper(BaseScraper):
         if price is None:
             price = self._extract_price(soup)
 
-        # Check explicit GameLoot stock indicators (e.g. .stock.out-of-stock, button or badge)
-        stock_badge = soup.select_one(".stock, .out-of-stock, .badge-out-of-stock")
-        if stock_badge:
+        # Check explicit GameLoot stock indicators scoped to hero product container
+        for stock_badge in self._scope_product_container(soup).select(".stock, .out-of-stock, .badge-out-of-stock"):
+            if self._is_in_non_product_card(stock_badge):
+                continue
             badge_text = stock_badge.get_text(" ", strip=True).lower()
             if "sold out" in badge_text or "out of stock" in badge_text:
                 in_stock = False
 
-        text_lower = soup.get_text(" ", strip=True).lower()
-        if "sold out" in text_lower or "out of stock" in text_lower:
+        if self._has_scoped_oos_marker(soup):
             in_stock = False
 
         return ScrapeResult(

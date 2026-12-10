@@ -110,9 +110,8 @@ class ComputechScraper(BaseScraper):
         if price is None:
             price = self._extract_price(soup)
 
-        # Double check stock keywords in text
-        text_lower = soup.get_text(" ", strip=True).lower()
-        if any(kw in text_lower for kw in self.out_of_stock_keywords):
+        # Check stock keywords strictly within scoped product container (excluding related cards)
+        if self._has_scoped_oos_marker(soup):
             in_stock = False
 
         return ScrapeResult(

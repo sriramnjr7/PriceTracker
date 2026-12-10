@@ -223,6 +223,34 @@ def _priceish_class(value) -> bool:
     return any("price" in str(cls).lower() for cls in classes)
 
 
+def is_browser_fallback_disabled() -> bool:
+    """Return True when CI/serverless/low-RAM env explicitly disables headless browser fallbacks."""
+    return bool(
+        os.getenv("CI")
+        or os.getenv("GITHUB_ACTIONS")
+        or os.getenv("VERCEL")
+        or os.getenv("AWS_LAMBDA_FUNCTION_NAME")
+        or os.getenv("DISABLE_BROWSER_FALLBACK", "").strip().lower() in ("1", "true", "yes")
+    )
+
+
+_NON_PRODUCT_CARD_TOKENS = (
+    "product-recommendations",
+    "related-products",
+    "related products",
+    "recommended-products",
+    "card__information",
+    "card-information",
+    "card-wrapper",
+    "card__content",
+    "recently-viewed",
+    "up-sells",
+    "upsell",
+    "cross-sell",
+    "also-like",
+)
+
+
 class BaseScraper(ABC):
     platform: str = "base"
     prefer_js: bool = False
@@ -345,6 +373,41 @@ class BaseScraper(ABC):
 
         return ""
 
+    def _is_in_non_product_card(self, node: Any) -> bool:
+        """Return True if node sits inside nav/footer/recommendation/related-product cards rather than hero PDP."""
+        curr = node
+        depth = 0
+        while curr is not None and depth < 30:
+            tag = getattr(curr, "name", "")
+            if tag in ("body", "html", "[document]"):
+                break
+            if tag in ("header", "footer", "nav", "aside", "product-recommendations"):
+                return True
+            if hasattr(curr, "get"):
+                cls_val = curr.get("class")
+                cls_str = " ".join(cls_val) if isinstance(cls_val, list) else str(cls_val or "")
+                id_str = str(curr.get("id") or "")
+                combined = f"{tag} {cls_str} {id_str}".lower()
+                if any(tok in combined for tok in _NON_PRODUCT_CARD_TOKENS):
+                    return True
+            curr = getattr(curr, "parent", None)
+            depth += 1
+        return False
+
+    def _scope_product_container(self, soup: BeautifulSoup) -> Any:
+        """Select the main product container on PDP pages to avoid related/upsell contamination."""
+        return (
+            soup.select_one("product-info")
+            or soup.select_one(".product__info-container")
+            or soup.select_one(".product__info-wrapper")
+            or soup.select_one(".product-single__meta")
+            or soup.select_one(".product-single")
+            or soup.select_one("form[action*='/cart/add']")
+            or soup.select_one(".summary.entry-summary")
+            or soup.select_one(".entry-summary")
+            or soup
+        )
+
     def _extract_price(self, soup: BeautifulSoup) -> Optional[float]:
         """Extract selling price using Schema.org JSON-LD, platform selectors, and clean fallbacks."""
         # 1. Authoritative: Schema.org Product JSON-LD (supports Amazon, Myntra, Ajio, BigBasket, Casio, etc.)
@@ -373,16 +436,20 @@ class BaseScraper(ABC):
                 except Exception:
                     continue
 
-        # 2. Platform CSS Selectors
+        scoped = self._scope_product_container(soup)
+
+        # 2. Platform CSS Selectors (scoped strictly out of recommendation cards)
         for selector in self.price_selectors:
-            for node in soup.select(selector):
+            for node in scoped.select(selector):
+                if self._is_in_non_product_card(node):
+                    continue
                 value = self.clean_price(node.get_text(" ", strip=True))
                 if value is not None and value > 0:
                     return value
 
-        # 3. Last-resort: any element whose class mentions 'price'
-        for node in soup.find_all(attrs={"class": _priceish_class}):
-            if node.name in ("script", "style"):
+        # 3. Last-resort: any clean element whose class mentions 'price' inside product scope
+        for node in scoped.find_all(attrs={"class": _priceish_class}):
+            if node.name in ("script", "style") or self._is_in_non_product_card(node):
                 continue
             value = self.clean_price(node.get_text(" ", strip=True))
             if value is not None and value > 0:
@@ -390,9 +457,24 @@ class BaseScraper(ABC):
         return None
 
     def _extract_stock(self, soup: BeautifulSoup) -> bool:
-        """Default stock check: scan the whole body for 'out of stock' markers."""
-        body = soup.get_text(" ", strip=True).lower()
+        """Default stock check: check product container (or body) for 'out of stock' markers."""
+        scoped = self._scope_product_container(soup)
+        body = scoped.get_text(" ", strip=True).lower()
         return not any(keyword in body for keyword in self.out_of_stock_keywords)
+
+    def _has_scoped_oos_marker(self, soup: BeautifulSoup) -> bool:
+        """Check primary product container for out-of-stock keywords, excluding related/upsell sections."""
+        container = self._scope_product_container(soup)
+        if container is soup:
+            fragments = [
+                el.get_text(" ", strip=True).lower()
+                for el in soup.find_all(["p", "div", "span", "button", "li"])
+                if not self._is_in_non_product_card(el)
+            ]
+            text_lower = " ".join(fragments) if fragments else soup.get_text(" ", strip=True).lower()
+        else:
+            text_lower = container.get_text(" ", strip=True).lower()
+        return any(kw in text_lower for kw in self.out_of_stock_keywords)
 
     @staticmethod
     def clean_price(text: Optional[str]) -> Optional[float]:
@@ -528,13 +610,7 @@ class BaseScraper(ABC):
     # ---------------------------------------------------------------- JS fetch
     async def _js_fetch(self, url: str) -> Optional[str]:
         """Render page in headless browser using a single shared Semaphore(1) on constrained VMs."""
-        if (
-            os.getenv("CI")
-            or os.getenv("GITHUB_ACTIONS")
-            or os.getenv("VERCEL")
-            or os.getenv("AWS_LAMBDA_FUNCTION_NAME")
-            or os.getenv("DISABLE_BROWSER_FALLBACK", "").strip().lower() in ("1", "true", "yes")
-        ):
+        if is_browser_fallback_disabled():
             logger.debug("[%s] Skipping headless browser fetch (CI/serverless/disabled env)", self.platform)
             return None
 

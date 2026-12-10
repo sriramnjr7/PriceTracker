@@ -247,7 +247,7 @@ class SupabaseDatabase:
         elif hours is not None:
             delta = timedelta(hours=hours)
         else:
-            delta = timedelta(minutes=20)  # Default: 20-minute de-duplication window
+            delta = timedelta(hours=24)  # Default: 24-hour de-duplication window
 
         cutoff = (datetime.now(timezone.utc) - delta).isoformat()
         params = {
