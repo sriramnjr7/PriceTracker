@@ -64,6 +64,7 @@ HOST_MAP = {
     "zeptonow.com": "zepto",
     "zepto.com": "zepto",
     "swiggy.com": "instamart",
+    "instamart.in": "instamart",
 }
 
 
@@ -256,7 +257,12 @@ def normalize_product_url(url: str, platform: Optional[str] = None) -> str:
             return f"{base}?pid={m.group(1)}"
         return base
     elif p in ("myntra", "ajio", "blinkit", "bigbasket", "instamart"):
-        return clean.split("?")[0].rstrip("/")
+        # Preserve optional #pincodes=... directive while stripping tracking query params
+        base_no_frag, _, frag = clean.partition("#")
+        canonical = base_no_frag.split("?")[0].rstrip("/")
+        if p == "instamart" and frag.startswith("pincodes="):
+            return f"{canonical}#{frag}"
+        return canonical
 
     return clean.split("?")[0] if "?" in clean and any(k in clean for k in ("ref=", "utm_", "dib=", "gclid=", "fbclid=", "gad_source=")) else clean
 
@@ -274,13 +280,18 @@ def extract_fallback_title(url: str, platform: str) -> str:
             clean = unquote(orig)
 
     parsed = urlparse(clean)
-    segments = [s for s in parsed.path.split("/") if s and s.lower() not in ("dp", "gp", "product", "products", "p", "buy", "s", "dl", "hyperlocal-preview-page")]
+    _ignored_segments = {
+        "dp", "gp", "product", "products", "p", "buy", "s", "dl",
+        "hyperlocal-preview-page", "item", "pn", "pvid", "prn", "prid",
+    }
+    segments = [s for s in parsed.path.split("/") if s and s.lower() not in _ignored_segments]
 
-    if segments:
-        candidate = segments[0].replace("-", " ").replace("_", " ")
+    for seg in segments:
+        candidate = seg.replace("-", " ").replace("_", " ")
         candidate = unquote(candidate).strip()
-        # Ensure it's not just an ASIN, PID, or short code
-        if len(candidate) > 2 and not re.match(r"^[A-Z0-9]{8,12}$", candidate, re.IGNORECASE):
+        is_id = bool(re.match(r"^[A-Z0-9]{8,12}$", candidate, re.IGNORECASE))
+        is_uuid = bool(re.match(r"^[0-9a-f]{8}\s+[0-9a-f]{4}\s+[0-9a-f]{4}\s+[0-9a-f]{4}\s+[0-9a-f]{12}$", candidate, re.IGNORECASE))
+        if len(candidate) > 2 and not is_id and not is_uuid:
             return " ".join(w.capitalize() for w in candidate.split())[:80]
 
     return f"Tracked Product ({platform.title()})"

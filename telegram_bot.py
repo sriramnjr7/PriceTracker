@@ -30,6 +30,106 @@ from scrapers import (
 
 logger = logging.getLogger("telegram_bot")
 
+_AREA_PINCODE_ALIASES: dict[str, tuple[str, ...]] = {
+    "bellandur": ("560103",),
+    "indiranagar": ("560038",),
+    "hsr": ("560102",),
+    "bangalore": ("560103", "560038"),
+    "bengaluru": ("560103", "560038"),
+    "banglre": ("560103", "560038"),
+    "blr": ("560103", "560038"),
+    "hosur": ("635109",),
+}
+
+
+def parse_track_url_message(
+    text: str, config: Settings = settings
+) -> tuple[Optional[str], Optional[float], list[str]]:
+    """Extract (raw_url, target_price, requested_pincodes) from a Telegram message."""
+    url_match = re.search(r"(https?://[^\s]+)", text or "")
+    if not url_match:
+        return None, None, []
+
+    raw_url = url_match.group(1).rstrip("),.]\"'")
+    remainder = text.replace(url_match.group(1), " ").strip()
+    remainder = re.sub(r"^/track\s*", "", remainder, flags=re.I).strip()
+
+    known_pins = set(getattr(config, "pincode_map", {}).keys())
+    has_pin_hint = bool(re.search(r"\b(?:pincodes?|pin\s*codes?|pins?)\b", remainder, re.I))
+
+    requested_pincodes: list[str] = []
+    consumed_spans: list[tuple[int, int]] = []
+
+    # 1. Extract explicit 6-digit Indian pincodes (avoiding mis-parsing them as target price)
+    for m in re.finditer(r"(?<!\d)([1-9]\d{5})(?!\d)", remainder):
+        pin = m.group(1)
+        prefix = remainder[max(0, m.start() - 16):m.start()].lower()
+        suffix = remainder[m.end():min(len(remainder), m.end() + 16)].lower()
+        preceded_by_cue = bool(re.search(r"(?:pincodes?|pin|for|in|at|,|and|or)\s*$", prefix))
+        followed_by_cue = bool(re.match(r"^\s*(?:pincodes?|pins?\b)", suffix))
+        is_price_cue = bool(re.search(r"(?:under|below|target|price|budget|₹|rs\.?)\s*$", prefix))
+        if not is_price_cue and (pin in known_pins or has_pin_hint or preceded_by_cue or followed_by_cue):
+            if pin not in requested_pincodes:
+                requested_pincodes.append(pin)
+            consumed_spans.append((m.start(), m.end()))
+
+    # 2. Extract city / neighborhood pincode aliases (e.g. Bellandur, Bangalore, Hosur)
+    rem_lower = remainder.lower()
+    for keyword, pins in _AREA_PINCODE_ALIASES.items():
+        if re.search(rf"\b{re.escape(keyword)}\b", rem_lower):
+            for pin in pins:
+                if pin not in requested_pincodes:
+                    requested_pincodes.append(pin)
+
+    # 3. Strip consumed pincode spans before extracting target price
+    if consumed_spans:
+        chars = list(remainder)
+        for s, e in consumed_spans:
+            for idx in range(s, e):
+                chars[idx] = " "
+        price_text = "".join(chars)
+    else:
+        price_text = remainder
+
+    target_price: Optional[float] = None
+    m_k = re.search(r"(?:under|below|target|price|₹|rs\.?)?\s*(\d+(?:\.\d+)?)\s*k\b", price_text, re.I)
+    if m_k:
+        target_price = float(m_k.group(1)) * 1000.0
+    else:
+        m_explicit = re.search(
+            r"(?:under|below|target|price|₹|rs\.?)\s*([0-9][0-9,]*(?:\.[0-9]+)?)",
+            price_text,
+            re.I,
+        )
+        m_num = m_explicit or re.search(r"([0-9][0-9,]*(?:\.[0-9]+)?)", price_text)
+        if m_num:
+            try:
+                p_val = float(m_num.group(1).replace(",", ""))
+                if p_val > 0:
+                    target_price = p_val
+            except ValueError:
+                pass
+
+    return raw_url, target_price, requested_pincodes
+
+
+def canonicalize_tracked_url(
+    resolved_url: str,
+    platform: str,
+    pincodes: Optional[list[str]] = None,
+    config: Settings = settings,
+) -> str:
+    """Normalize a product URL and append #pincodes=... only for non-default pincode sets."""
+    norm_url = normalize_product_url(resolved_url, platform)
+    default_pins = (
+        config.get_quick_commerce_pincodes()
+        if hasattr(config, "get_quick_commerce_pincodes")
+        else [config.default_pincode, config.backup_pincode]
+    )
+    if platform == "instamart" and pincodes and set(pincodes) != set(default_pins):
+        return f"{norm_url.split('#')[0]}#pincodes={','.join(pincodes)}"
+    return norm_url
+
 
 class TelegramAssistant:
     """Asynchronous 2-Way Telegram Bot Controller."""
@@ -108,14 +208,25 @@ class TelegramAssistant:
             logger.debug("Error editing message reply markup: %s", e)
             return False
 
-    async def handle_url_tracking(self, chat_id: str | int, url: str, target_price: Optional[float]) -> None:
+    async def handle_url_tracking(
+        self,
+        chat_id: str | int,
+        url: str,
+        target_price: Optional[float],
+        pincodes: Optional[list[str]] = None,
+    ) -> None:
         """Handle direct product URL tracking with canonical normalization."""
         platform, resolved_url = await resolve_platform_and_url(url)
         if not platform:
-            await self.send_reply(chat_id, "⚠️ Could not identify the retailer from this link. Supported: Amazon (amzn.in), Flipkart (fkrt.co), EliteHubs, Computech, GameLoot, GenesisPC, Myntra, Ajio, BigBasket, Blinkit, Zepto, Swiggy, Casio.")
+            await self.send_reply(chat_id, "⚠️ Could not identify the retailer from this link. Supported: Amazon (amzn.in), Flipkart (fkrt.co), EliteHubs, Computech, GameLoot, GenesisPC, Myntra, Ajio, BigBasket, Blinkit, Zepto, Swiggy (instamart.in), Casio.")
             return
 
-        norm_url = normalize_product_url(resolved_url, platform)
+        norm_url = canonicalize_tracked_url(resolved_url, platform, pincodes, self.config)
+        default_qc_pins = (
+            self.config.get_quick_commerce_pincodes()
+            if hasattr(self.config, "get_quick_commerce_pincodes")
+            else [self.config.default_pincode, self.config.backup_pincode]
+        )
         fallback_title = extract_fallback_title(resolved_url, platform)
 
         # 1. Fast direct index lookup to check if already tracked
@@ -129,8 +240,12 @@ class TelegramAssistant:
 
         if not existing:
             try:
+                base_norm = norm_url.split("#")[0]
                 products = await self.db.get_products(active_only=False)
-                existing = next((p for p in products if p.url == norm_url), None)
+                existing = next(
+                    (p for p in products if p.url == norm_url or p.url.split("#")[0] == base_norm),
+                    None,
+                )
             except Exception:
                 existing = None
 
@@ -181,10 +296,15 @@ class TelegramAssistant:
             title=fallback_title,
         )
 
+        pin_line = ""
+        if platform == "instamart":
+            active_pins = pincodes or default_qc_pins
+            pin_line = f"📍 *Pincodes:* {', '.join(active_pins)}\n"
+
         try:
             scraper = get_scraper(platform, self.config)
-            # Bound live scrape to 5.0 seconds for instant webhook response
-            res = await asyncio.wait_for(scraper.scrape(norm_url), timeout=5.0)
+            # Bound live scrape to 6.5 seconds (fast HTTP multi-pincode check fits comfortably inside 12s webhook budget)
+            res = await asyncio.wait_for(scraper.scrape(norm_url), timeout=6.5)
 
             is_out_of_stock = (res.price is None or res.price <= 0 or not res.in_stock)
             title = res.title or fallback_title
@@ -206,6 +326,7 @@ class TelegramAssistant:
                     f"🆔 *ID:* #{prod_id}\n"
                     f"📦 *Product:* {title}\n"
                     f"🏪 *Platform:* {platform.title()}\n"
+                    f"{pin_line}"
                     f"📊 *Status:* 🔴 *Currently Out of Stock*\n"
                     f"🎯 *Target:* {target_display}\n\n"
                     f"🔔 You will receive an instant Telegram alert the moment this item returns to stock!"
@@ -226,6 +347,7 @@ class TelegramAssistant:
                     f"🆔 *ID:* #{prod_id}\n"
                     f"📦 *Product:* {title}\n"
                     f"🏪 *Platform:* {platform.title()}\n"
+                    f"{pin_line}"
                     f"💰 *Current Price:* ₹{current_price:g}\n"
                     f"🎯 *Alert Target:* ₹{target:g}\n\n"
                     f"You will receive an instant alert when the price drops to or below your target!"
@@ -233,14 +355,26 @@ class TelegramAssistant:
         except Exception as scrape_exc:
             logger.info("[%s] Fast scrape completed/deferred (%s); background verification will complete shortly", platform, scrape_exc)
             target_display = f"₹{target:g}" if target else "Auto (on first price check)"
+            err_lower = str(scrape_exc).lower()
+            if "aws waf" in err_lower or "anti-bot" in err_lower:
+                note = (
+                    "⚠️ This retailer currently gates automated requests behind an anti-bot verification challenge, "
+                    "so live price lookup could not run automatically."
+                )
+            else:
+                note = (
+                    "⏳ The retailer page is taking longer to verify. Product has been registered in your radar "
+                    "and live price verification will complete in the background shortly!"
+                )
             await self.send_reply(
                 chat_id,
                 f"✅ *Tracking Added!*\n\n"
                 f"🆔 *ID:* #{prod_id}\n"
                 f"📦 *Product:* {fallback_title}\n"
                 f"🏪 *Platform:* {platform.title()}\n"
+                f"{pin_line}"
                 f"🎯 *Alert Target:* {target_display}\n\n"
-                f"⏳ The retailer page is taking longer to verify. Product has been registered in your radar and live price verification will complete in the background shortly!"
+                f"{note}"
             )
 
     async def handle_natural_language_tracking(self, chat_id: str | int, text: str) -> None:
@@ -571,25 +705,9 @@ class TelegramAssistant:
 
 
         # 7. Direct URL check
-        url_match = re.search(r"(https?://[^\s]+)", text)
-        if url_match:
-            raw_url = url_match.group(1).rstrip("),.]\"'")
-            remainder = text.replace(url_match.group(1), "").strip()
-            remainder = re.sub(r"^/track\s*", "", remainder, flags=re.I).strip()
-            target_price = None
-            m_k = re.search(r"(?:under|below|target|price|₹|rs\.?)?\s*(\d+(?:\.\d+)?)\s*k\b", remainder, re.I)
-            if m_k:
-                target_price = float(m_k.group(1)) * 1000.0
-            else:
-                m_num = re.search(r"(?:under|below|target|price|₹|rs\.?)?\s*([0-9][0-9,]*(?:\.[0-9]+)?)", remainder, re.I)
-                if m_num:
-                    try:
-                        p = float(m_num.group(1).replace(",", ""))
-                        if p > 0:
-                            target_price = p
-                    except ValueError:
-                        pass
-            await self.handle_url_tracking(chat_id, raw_url, target_price)
+        raw_url, target_price, req_pincodes = parse_track_url_message(text, self.config)
+        if raw_url:
+            await self.handle_url_tracking(chat_id, raw_url, target_price, pincodes=req_pincodes)
             return
 
         # 8. Natural language tracking request

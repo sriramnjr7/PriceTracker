@@ -456,5 +456,75 @@ async def test_handle_message_mute_and_unmute(bot):
     assert store4.state_data.get("alerts_enabled") is True
 
 
+def test_parse_track_url_message_handles_pincodes_and_targets():
+    """Ensure multi-pincode hints do not corrupt target price extraction."""
+    from telegram_bot import canonicalize_tracked_url, parse_track_url_message
+
+    url1, price1, pins1 = parse_track_url_message(
+        "https://instamart.in/item/YOTQG6T0Q2?share=true 8000 for 635109 and Bellandur or Banglre pincodes"
+    )
+    assert url1 == "https://instamart.in/item/YOTQG6T0Q2?share=true"
+    assert price1 == 8000.0
+    assert pins1 == ["635109", "560103", "560038"]
+    assert canonicalize_tracked_url(url1, "instamart", pins1) == "https://instamart.in/item/YOTQG6T0Q2"
+
+    url2, price2, pins2 = parse_track_url_message(
+        "https://instamart.in/item/YOTQG6T0Q2 for 635109 target 7500"
+    )
+    assert price2 == 7500.0
+    assert pins2 == ["635109"]
+    assert canonicalize_tracked_url(url2, "instamart", pins2) == "https://instamart.in/item/YOTQG6T0Q2#pincodes=635109"
+
+    _, price3, pins3 = parse_track_url_message("https://www.amazon.in/dp/B0DFM7B7ZC 125000")
+    assert price3 == 125000.0
+    assert pins3 == []
+
+
+@pytest.mark.asyncio
+async def test_handle_message_instamart_and_zepto_waf(bot, mock_db):
+    """Verify Instamart share link tracks with pincodes and Zepto WAF surfaces clear note."""
+    im_scraper = MagicMock()
+    im_scraper.scrape = AsyncMock(
+        return_value=ScrapeResult(
+            title="SANDISK 1TB Portable SSD (635109 Hosur: ₹11,500 | 560103 Bellandur: OOS)",
+            price=11500.0,
+            in_stock=True,
+            platform="instamart",
+            url="https://instamart.in/item/YOTQG6T0Q2",
+        )
+    )
+    with patch("telegram_bot.get_scraper", return_value=im_scraper):
+        await bot.handle_message({
+            "chat": {"id": 123},
+            "text": "https://instamart.in/item/YOTQG6T0Q2?share=true 8000 for 635109 and Bellandur or Banglre pincodes",
+        })
+        mock_db.add_product.assert_called_with(
+            url="https://instamart.in/item/YOTQG6T0Q2",
+            platform="instamart",
+            target_price=8000.0,
+            initial_price=11500.0,
+            title="SANDISK 1TB Portable SSD (635109 Hosur: ₹11,500 | 560103 Bellandur: OOS)",
+        )
+        reply = bot.send_reply.call_args[0][1]
+        assert "635109, 560103, 560038" in reply
+        assert "₹11500" in reply
+
+    bot.send_reply.reset_mock()
+    from scrapers.base import ScrapeError
+
+    zepto_scraper = MagicMock()
+    zepto_scraper.scrape = AsyncMock(
+        side_effect=ScrapeError("zepto: blocked by AWS WAF anti-bot challenge (HTTP 202)")
+    )
+    with patch("telegram_bot.get_scraper", return_value=zepto_scraper):
+        await bot.handle_message({
+            "chat": {"id": 123},
+            "text": "https://www.zepto.com/pn/gopro-hero12-bundle/pvid/9d615398 15000",
+        })
+        reply_z = bot.send_reply.call_args[0][1]
+        assert "Gopro Hero12 Bundle" in reply_z
+        assert "anti-bot verification challenge" in reply_z
+
+
 
 

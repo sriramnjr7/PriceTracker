@@ -97,6 +97,13 @@ class Settings:
     # --- Geolocation / Quick Commerce ------------------------------------
     default_pincode: str = field(default_factory=lambda: os.getenv("DEFAULT_PINCODE", "560103"))
     backup_pincode: str = field(default_factory=lambda: os.getenv("BACKUP_PINCODE", "635109"))
+    quick_commerce_pincodes: list[str] = field(
+        default_factory=lambda: [
+            p.strip()
+            for p in os.getenv("QUICK_COMMERCE_PINCODES", "635109,560103,560038").split(",")
+            if p.strip()
+        ]
+    )
 
     # --- Link Optimization & Heartbeat Monitor ---------------------------
     # By default, use direct product links to eliminate redirect latency & enable instant app opening
@@ -109,8 +116,10 @@ class Settings:
 
     pincode_map: dict[str, dict[str, Any]] = field(
         default_factory=lambda: {
-            "560103": {"lat": 12.9298, "lon": 77.6848, "city": "Bengaluru", "pincode": "560103"},
-            "635109": {"lat": 12.7409, "lon": 77.8253, "city": "Hosur", "pincode": "635109"},
+            "560103": {"lat": 12.9304, "lon": 77.6784, "area": "Bellandur", "city": "Bengaluru", "state": "Karnataka", "pincode": "560103"},
+            "560038": {"lat": 12.9784, "lon": 77.6408, "area": "Indiranagar", "city": "Bengaluru", "state": "Karnataka", "pincode": "560038"},
+            "560102": {"lat": 12.9121, "lon": 77.6446, "area": "HSR Layout", "city": "Bengaluru", "state": "Karnataka", "pincode": "560102"},
+            "635109": {"lat": 12.7409, "lon": 77.8253, "area": "Hosur", "city": "Hosur", "state": "Tamil Nadu", "pincode": "635109"},
         }
     )
 
@@ -121,6 +130,15 @@ class Settings:
             return self.pincode_map[target]
         # Default fallback to 560103 (Bengaluru)
         return self.pincode_map["560103"]
+
+    def get_quick_commerce_pincodes(self) -> list[str]:
+        """Return ordered unique list of quick-commerce delivery pincodes."""
+        seen: list[str] = []
+        for pin in (*self.quick_commerce_pincodes, self.default_pincode, self.backup_pincode):
+            clean_pin = str(pin or "").strip()
+            if clean_pin and clean_pin not in seen:
+                seen.append(clean_pin)
+        return seen
 
     user_agents: list[str] = field(default_factory=lambda: list(DEFAULT_USER_AGENTS))
 

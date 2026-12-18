@@ -736,3 +736,14 @@ class BaseScraper(ABC):
             return
         low, high = self.config.min_delay_seconds, self.config.max_delay_seconds
         await asyncio.sleep(random.uniform(low, high) * backoff)
+
+
+def is_aws_waf_challenge(status_code: int, headers: Any, html: str) -> bool:
+    """Detect AWS WAF JavaScript / proof-of-work anti-bot challenge responses."""
+    waf_hdr = ""
+    if headers is not None and hasattr(headers, "get"):
+        waf_hdr = str(headers.get("x-amzn-waf-action", "")).lower()
+    if status_code == 202 and waf_hdr == "challenge":
+        return True
+    lower = (html or "")[:2500].lower()
+    return "awswafcookiedomainlist" in lower or "awswafintegration" in lower

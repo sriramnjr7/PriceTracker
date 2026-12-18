@@ -638,6 +638,102 @@ async def test_sibling_scrapers_ignore_related_cards_and_disable_browser_fallbac
         mock_fk_pw.assert_not_called()
 
 
+def test_instamart_domain_normalization_and_fallback_titles():
+    """Ensure instamart.in is detected, normalized cleanly, and fallback titles skip /pn/ /item/."""
+    from scrapers import extract_fallback_title
+
+    assert detect_platform("https://instamart.in/item/YOTQG6T0Q2?share=true") == "instamart"
+    assert (
+        normalize_product_url("https://instamart.in/item/YOTQG6T0Q2?share=true", "instamart")
+        == "https://instamart.in/item/YOTQG6T0Q2"
+    )
+    assert (
+        normalize_product_url("https://instamart.in/item/YOTQG6T0Q2?share=true#pincodes=635109,560103", "instamart")
+        == "https://instamart.in/item/YOTQG6T0Q2#pincodes=635109,560103"
+    )
+    assert extract_fallback_title(
+        "https://www.zepto.com/pn/gopro-hero12-bundle-pack-includes-hero12-action-camera/pvid/9d615398-529a-4a16-8164-4d3242e70cd4",
+        "zepto",
+    ) == "Gopro Hero12 Bundle Pack Includes Hero12 Action Camera"
+    assert extract_fallback_title("https://instamart.in/item/YOTQG6T0Q2", "instamart") == "Tracked Product (Instamart)"
+
+
+@pytest.mark.asyncio
+async def test_instamart_initial_state_parsing_and_multi_pincode(monkeypatch):
+    """Verify InstamartScraper extracts ___INITIAL_STATE___ pricing and picks lowest in-stock pincode."""
+    import json
+
+    def make_state_html(store_id: str, svc: str, in_stock: bool, offer_units: str) -> str:
+        state = {
+            "storeDetailsV2": {
+                "storeId": store_id,
+                "primaryStore": {
+                    "id": store_id,
+                    "orderabilityDetails": {"serviceabilityStatus": svc},
+                },
+            },
+            "productV2": {
+                "inError": False,
+                "itemData": {
+                    "displayName": "SANDISK 1TB Portable SSD (Black)",
+                    "inStock": in_stock,
+                    "isAvail": True,
+                    "variations": [
+                        {
+                            "displayName": "SANDISK 1TB Portable SSD (Black)",
+                            "inventory": {"inStock": in_stock},
+                            "price": {
+                                "mrp": {"currencyCode": "INR", "units": "20800", "nanos": 0},
+                                "offerPrice": {"currencyCode": "INR", "units": offer_units, "nanos": 0},
+                            },
+                        }
+                    ],
+                },
+            },
+        }
+        return f"<html><body><script>window.___INITIAL_STATE___ = {json.dumps(state)};</script></body></html>"
+
+    scraper = InstamartScraper()
+    in_stock_html = make_state_html("1405010", "SERVICEABILITY_STATUS_SERVICEABLE", True, "11500")
+    parsed_in = scraper.parse(in_stock_html, "https://instamart.in/item/YOTQG6T0Q2")
+    assert parsed_in.in_stock is True
+    assert parsed_in.price == 11500.0
+    assert parsed_in.title == "SANDISK 1TB Portable SSD (Black)"
+
+    non_svc_html = make_state_html("1392421", "SERVICEABILITY_STATUS_NON_SERVICEABLE", True, "12600")
+    parsed_non = scraper.parse(non_svc_html, "https://instamart.in/item/YOTQG6T0Q2")
+    assert parsed_non.in_stock is False
+
+    def fake_get(url, cookies=None, **kwargs):
+        ul = (cookies or {}).get("userLocation", "")
+        if "635109" in ul:
+            return MagicMock(status_code=200, headers={}, text=in_stock_html)
+        oos_html = make_state_html("1382254", "SERVICEABILITY_STATUS_SERVICEABLE", False, "12600")
+        return MagicMock(status_code=200, headers={}, text=oos_html)
+
+    with patch("scrapers.instamart.cffi_requests.get", side_effect=fake_get):
+        res = await scraper.scrape("https://instamart.in/item/YOTQG6T0Q2")
+        assert res.in_stock is True
+        assert res.price == 11500.0
+        assert "635109 Hosur: ₹11,500" in res.title
+        assert "560103 Bellandur: OOS" in res.title
+        assert "560038 Indiranagar: OOS" in res.title
+
+
+@pytest.mark.asyncio
+async def test_zepto_fails_fast_on_aws_waf_challenge():
+    """ZeptoScraper must fail fast with ScrapeError on AWS WAF 202 challenges without solving/bypassing."""
+    zepto = ZeptoScraper()
+    waf_html = "<script>window.awsWafCookieDomainList = ['zepto.com'];</script>"
+    waf_resp = MagicMock(status_code=202, headers={"x-amzn-waf-action": "challenge"}, text=waf_html)
+
+    with patch("scrapers.zepto.cffi_requests.get", return_value=waf_resp), \
+         patch.object(zepto, "_static_fetch", AsyncMock()) as mock_static:
+        with pytest.raises(ScrapeError, match="AWS WAF anti-bot challenge"):
+            await zepto.scrape("https://www.zepto.com/pn/gopro-hero12/pvid/123")
+        mock_static.assert_not_called()
+
+
 
 
 

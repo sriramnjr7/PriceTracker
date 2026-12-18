@@ -5,17 +5,53 @@ Extracts product title, selling price, MRP, and stock availability from Zepto.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import re
 from typing import Any, List, Optional
 from bs4 import BeautifulSoup
 from playwright.async_api import async_playwright
-from .base import BaseScraper, ScrapeResult, browser_session_lock, launch_chromium
+from .base import BaseScraper, ScrapeError, ScrapeResult, browser_session_lock, is_aws_waf_challenge, launch_chromium
+
+try:
+    from curl_cffi import requests as cffi_requests  # type: ignore[import-untyped]
+except ImportError:  # pragma: no cover
+    cffi_requests = None
+
+logger = logging.getLogger(__name__)
 
 
 class ZeptoScraper(BaseScraper):
     platform = "zepto"
     prefer_js = True
+
+    async def scrape(self, url: str) -> ScrapeResult:
+        """Fail fast with a clear error when Zepto gates requests with AWS WAF."""
+        if cffi_requests is not None:
+            try:
+                resp = await asyncio.to_thread(
+                    cffi_requests.get,
+                    url,
+                    impersonate="chrome124",
+                    timeout=self.config.request_timeout,
+                    allow_redirects=True,
+                )
+                if is_aws_waf_challenge(resp.status_code, resp.headers, resp.text):
+                    logger.warning("[zepto] AWS WAF anti-bot challenge blocking %s (HTTP %s)", url, resp.status_code)
+                    raise ScrapeError(
+                        f"zepto: blocked by AWS WAF anti-bot challenge (HTTP {resp.status_code}) on {url}"
+                    )
+                if resp.status_code == 200 and resp.text:
+                    result = self.parse(resp.text, url)
+                    if result.price is not None or not result.in_stock:
+                        return result
+            except ScrapeError:
+                raise
+            except Exception as exc:
+                logger.debug("[zepto] fast HTTP pre-check failed for %s: %s", url, exc)
+
+        return await super().scrape(url)
 
     title_selectors = (
         "h1[data-testid='pdp-product-name']",

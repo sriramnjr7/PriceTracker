@@ -2504,16 +2504,14 @@ async def telegram_webhook(request: Request):
         )
         chat = message.get("chat", {})
         text = (message.get("text") or "").strip()
-        url_match = re.search(r"(https?://[^\s]+)", text)
-        if url_match:
-            try:
-                from scrapers import detect_platform, extract_fallback_title, normalize_product_url
-                raw_u = url_match.group(1).rstrip("),.]\"'")
+        try:
+            from telegram_bot import canonicalize_tracked_url, parse_track_url_message
+            from scrapers import detect_platform, extract_fallback_title
+            raw_u, target_val, req_pins = parse_track_url_message(text, settings)
+            if raw_u:
                 plat = detect_platform(raw_u, safe=True) or "online"
-                clean_u = normalize_product_url(raw_u, plat)
+                clean_u = canonicalize_tracked_url(raw_u, plat, req_pins, settings)
                 fb_title = extract_fallback_title(raw_u, plat)
-                m_target = re.search(r"(?:under|below|target|price|₹|rs\.?)?\s*([0-9][0-9,]*(?:\.[0-9]+)?)", text.replace(url_match.group(1), ""), re.I)
-                target_val = float(m_target.group(1).replace(",", "")) if m_target else None
                 await db.add_product(
                     url=clean_u,
                     platform=plat,
@@ -2521,8 +2519,8 @@ async def telegram_webhook(request: Request):
                     initial_price=None,
                     title=fb_title,
                 )
-            except Exception as ins_exc:
-                logger.debug("Emergency fallback DB insertion error: %s", ins_exc)
+        except Exception as ins_exc:
+            logger.debug("Emergency fallback DB insertion error: %s", ins_exc)
 
         if chat.get("id"):
             try:
