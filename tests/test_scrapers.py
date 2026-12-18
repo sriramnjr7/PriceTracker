@@ -734,6 +734,58 @@ async def test_zepto_fails_fast_on_aws_waf_challenge():
         mock_static.assert_not_called()
 
 
+def test_myntra_pdp_parser_and_mailers_normalization():
+    """Verify MyntraScraper extracts window.__myx.pdpData and normalizes /mailers/ URLs."""
+    import json
+    from scrapers import extract_fallback_title
+
+    raw_url = "https://www.myntra.com/mailers/sports-shoes/new-balance/new-balance-men-more-v6-sports-shoes/38759971/buy?utm_source=test"
+    assert normalize_product_url(raw_url, "myntra") == "https://www.myntra.com/sports-shoes/new-balance/new-balance-men-more-v6-sports-shoes/38759971/buy"
+    assert extract_fallback_title(raw_url, "myntra") == "Sports Shoes"
+
+    myx = {
+        "pdpData": {
+            "name": "Men MORE V6 Sports Shoes",
+            "brand": {"name": "New Balance"},
+            "price": {"mrp": 14999, "discounted": 9999},
+            "flags": {"outOfStock": False},
+            "sizes": [{"label": "9", "available": True}, {"label": "10", "available": False}],
+        }
+    }
+    html = f"<html><script>window.__myx = {json.dumps(myx)};</script></html>"
+    res = MyntraScraper().parse(html, "https://www.myntra.com/sports-shoes/new-balance/38759971/buy")
+    assert res.title == "New Balance Men MORE V6 Sports Shoes"
+    assert res.price == 9999.0
+    assert res.in_stock is True
+
+    maint_html = "<html><title>Site Maintenance</title><body><h1>Oops! Something went wrong</h1></body></html>"
+    assert BaseScraper._is_bot_challenge(maint_html, "myntra") is True
+
+
+@pytest.mark.asyncio
+async def test_elitehubs_curl_cffi_and_casio_min_cooldown():
+    """Verify EliteHubsScraper uses curl_cffi Chrome TLS impersonation and Casio enforces >=180s 429 cooldown."""
+    import json
+    import time
+
+    EliteHubsScraper._rate_limited_until = 0.0
+    eh = EliteHubsScraper()
+    payload = {"title": "Crucial P3 1TB NVMe", "available": True, "price": 549900, "variants": [{"available": True, "price": 549900}]}
+    ok_resp = MagicMock(status_code=200, headers={}, text=json.dumps(payload))
+
+    with patch("scrapers.elitehubs.cffi_requests.get", return_value=ok_resp) as mock_get:
+        res = await eh.scrape("https://elitehubs.com/products/crucial-p3-1tb-nvme")
+        assert res.in_stock is True
+        assert res.price == 5499.0
+        assert mock_get.call_args.kwargs.get("impersonate") == "chrome124"
+
+    CasioScraper._rate_limited_until = 0.0
+    before = time.monotonic()
+    CasioScraper.mark_rate_limited(30)
+    assert CasioScraper._rate_limited_until >= before + 175.0
+    CasioScraper._rate_limited_until = 0.0
+
+
 
 
 

@@ -516,6 +516,9 @@ class BaseScraper(ABC):
             has_product_dom = ("id=\"producttitle\"" in snippet) or ("pricetopay" in snippet)
             if ("a-no-js" in snippet or "<title dir=\"ltr\">amazon.in</title>" in snippet) and not has_product_dom:
                 return True
+        if platform == "myntra" and len(html) < 2500:
+            if "site maintenance" in snippet or "oops! something went wrong" in snippet:
+                return True
         return False
 
     # ------------------------------------------------------------ static fetch
@@ -558,7 +561,7 @@ class BaseScraper(ABC):
                         "[%s] scrapling GET %s -> HTTP %s (len=%s, attempt %s/%s)",
                         self.platform, url, response.status, len(getattr(response, "body", b"") or b""), attempt + 1, retries,
                     )
-                    if self.platform == "amazon" and saw_bot_challenge:
+                    if self.platform in ("amazon", "myntra") and saw_bot_challenge:
                         break
                 except Exception as exc:
                     logger.warning("[%s] scrapling fetch error: %s", self.platform, exc)
@@ -567,8 +570,8 @@ class BaseScraper(ABC):
         except (ImportError, AttributeError) as exc:
             logger.debug("[%s] Scrapling Fetcher unavailable: %s", self.platform, exc)
 
-        # Plain httpx lacks TLS impersonation and is consistently blocked after an Amazon bot wall
-        if self.platform == "amazon" and saw_bot_challenge:
+        # Plain httpx lacks TLS impersonation and is consistently blocked after a bot/maintenance wall
+        if self.platform in ("amazon", "myntra") and saw_bot_challenge:
             return None
 
         # 2. Fallback to standard httpx GET with realistic browser headers & Google referer
@@ -599,7 +602,7 @@ class BaseScraper(ABC):
                     "[%s] static GET %s -> HTTP %s (len=%s, attempt %s/%s)",
                     self.platform, url, response.status_code, len(response.text), attempt + 1, retries,
                 )
-                if self.platform == "amazon" and response.status_code == 200 and self._is_bot_challenge(response.text, self.platform):
+                if self.platform in ("amazon", "myntra") and response.status_code == 200 and self._is_bot_challenge(response.text, self.platform):
                     break
             except (httpx.HTTPError, Exception) as exc:
                 logger.warning("[%s] static GET failed: %s", self.platform, exc)

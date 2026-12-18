@@ -260,6 +260,8 @@ def normalize_product_url(url: str, platform: Optional[str] = None) -> str:
         # Preserve optional #pincodes=... directive while stripping tracking query params
         base_no_frag, _, frag = clean.partition("#")
         canonical = base_no_frag.split("?")[0].rstrip("/")
+        if p == "myntra":
+            canonical = re.sub(r"://([^/]+)/mailers/", r"://\1/", canonical, count=1)
         if p == "instamart" and frag.startswith("pincodes="):
             return f"{canonical}#{frag}"
         return canonical
@@ -282,7 +284,7 @@ def extract_fallback_title(url: str, platform: str) -> str:
     parsed = urlparse(clean)
     _ignored_segments = {
         "dp", "gp", "product", "products", "p", "buy", "s", "dl",
-        "hyperlocal-preview-page", "item", "pn", "pvid", "prn", "prid",
+        "hyperlocal-preview-page", "item", "pn", "pvid", "prn", "prid", "mailers",
     }
     segments = [s for s in parsed.path.split("/") if s and s.lower() not in _ignored_segments]
 

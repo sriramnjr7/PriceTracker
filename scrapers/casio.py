@@ -194,8 +194,8 @@ class CasioScraper(BaseScraper):
         return time.monotonic() < cls._rate_limited_until
 
     @classmethod
-    def mark_rate_limited(cls, retry_after_seconds: int = 120) -> None:
-        cooldown = min(300, max(30, int(retry_after_seconds)))
+    def mark_rate_limited(cls, retry_after_seconds: int = 180) -> None:
+        cooldown = min(600, max(180, int(retry_after_seconds)))
         cls._rate_limited_until = max(cls._rate_limited_until, time.monotonic() + cooldown)
 
     @classmethod

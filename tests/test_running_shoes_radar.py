@@ -172,14 +172,23 @@ def test_campus_domestic_brand_exclusion():
     assert match_running_model("NIKE Pegasus 40 Men's Road Running Shoes Running Shoes For Men") == ("Nike", "Pegasus")
 
 
-def test_toggle_state_persistence():
+def test_toggle_state_persistence(monkeypatch, tmp_path):
+    import tempfile
+    import running_shoes_radar
+
+    cfg_path = tmp_path / "running_shoes_config.json"
+    monkeypatch.setenv("SUPABASE_URL", "")
+    monkeypatch.setenv("SUPABASE_KEY", "")
+    monkeypatch.setattr(running_shoes_radar, "CONFIG_FILE_PATH", str(cfg_path))
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+
     radar = RunningShoesRadar()
     initial = radar.is_active()
-    
+
     # Toggle to opposite
     radar.set_active(not initial)
     assert radar.is_active() == (not initial)
-    
+
     # Toggle back
     radar.set_active(initial)
     assert radar.is_active() == initial

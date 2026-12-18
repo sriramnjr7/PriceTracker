@@ -64,6 +64,8 @@ async def deal_radar_loop(radar: StealRadar, interval_seconds: int = 180):
             sb_url, sb_headers = _get_supabase_rest_creds()
             if sb_url and sb_headers:
                 await _prune_stale_daemon_logs(sb_url, sb_headers)
+                if cycle_count % 120 == 1:
+                    await _prune_stale_price_logs(sb_url, sb_headers)
 
         print(f"⚡ Sleeping {interval_seconds}s until next deal scan...\n")
         await asyncio.sleep(interval_seconds)
@@ -131,6 +133,23 @@ async def _prune_stale_daemon_logs(supabase_url: str, headers: dict[str, str]) -
                 logger.warning("Stale log prune returned HTTP %s: %s", resp.status_code, resp.text[:160])
     except Exception as prune_exc:
         logger.debug("Stale log prune note: %s", prune_exc)
+
+
+async def _prune_stale_price_logs(
+    supabase_url: str, headers: dict[str, str], keep_days: int = 30
+) -> None:
+    """Delete price_logs history older than keep_days to prevent unbounded PostgreSQL growth."""
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=keep_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            resp = await client.delete(
+                f"{supabase_url}/rest/v1/price_logs?timestamp=lt.{cutoff}",
+                headers=headers,
+            )
+            if resp.status_code >= 400:
+                logger.warning("Stale price_logs prune returned HTTP %s: %s", resp.status_code, resp.text[:160])
+    except Exception as prune_exc:
+        logger.debug("Stale price_logs prune note: %s", prune_exc)
 
 
 async def supabase_log_shipper_loop(interval_seconds: int = 15):
@@ -387,9 +406,16 @@ async def probe_vip_watches(tracker: Tracker) -> int:
         logger.debug("[VIP Sniper] DB get_products error: %s", exc)
 
     for idx, watch in enumerate(VIP_WATCHES):
+        target_url = watch["url"]
+        platform = watch.get("platform") or ("flipkart" if "flipkart.com" in target_url else "casio")
         # Dynamically check DB is_active state so user pause/unpause toggles take effect immediately!
         db_prod = next(
-            (p for p in db_products if p.id == watch.get("id") or watch.get("tag") in (p.url or "").lower()),
+            (
+                p
+                for p in db_products
+                if p.id == watch.get("id")
+                or (p.platform == platform and watch.get("tag") in (p.url or "").lower())
+            ),
             None,
         )
         is_active = db_prod.is_active if db_prod is not None else watch.get("is_active", True)
@@ -397,9 +423,6 @@ async def probe_vip_watches(tracker: Tracker) -> int:
             continue
         if idx > 0:
             await asyncio.sleep(1.2)
-
-        target_url = watch["url"]
-        platform = watch.get("platform") or ("flipkart" if "flipkart.com" in target_url else "casio")
         in_stock = False
         deal_price = watch["default_price"]
         r_status = 0
@@ -430,6 +453,7 @@ async def probe_vip_watches(tracker: Tracker) -> int:
                     "Accept": "application/json, text/javascript, */*; q=0.01",
                     "Accept-Language": "en-IN,en;q=0.9",
                 }
+
                 async with httpx.AsyncClient(timeout=8, follow_redirects=True) as client:
                     r = await client.get(js_url, headers=headers)
                     r_status = r.status_code
@@ -458,12 +482,13 @@ async def probe_vip_watches(tracker: Tracker) -> int:
                         else:
                             detail_msg = "Unlisted / Awaiting restock drop"
                     elif r.status_code == 429:
+                        raw_ra = r.headers.get("Retry-After", "180") if hasattr(r.headers, "get") else "180"
                         try:
-                            retry_after = int(r.headers.get("Retry-After", "120"))
+                            retry_after = int(raw_ra)
                         except ValueError:
-                            retry_after = 120
-                        CasioScraper.mark_rate_limited(retry_after)
-                        detail_msg = f"Rate limited (HTTP 429) - cooldown {min(300, max(30, retry_after))}s"
+                            retry_after = 180
+                        CasioScraper.mark_rate_limited(max(180, retry_after))
+                        detail_msg = f"Rate limited (HTTP 429) - cooldown {min(600, max(180, retry_after))}s"
 
                 # Verify price via scraper if in stock
                 if in_stock:
@@ -510,7 +535,15 @@ async def probe_vip_watches(tracker: Tracker) -> int:
             # Update DB state and sync last_checked timestamp for live UI telemetry
             try:
                 products = await tracker.db.get_products()
-                vip_prod = next((p for p in products if watch["tag"] in (p.url or "").lower() or p.id == watch.get("id")), None)
+                vip_prod = next(
+                    (
+                        p
+                        for p in products
+                        if p.id == watch.get("id")
+                        or (p.platform == platform and watch["tag"] in (p.url or "").lower())
+                    ),
+                    None,
+                )
                 if vip_prod:
                     was_in_stock = vip_prod.current_price is not None
                     state_changed = (in_stock != was_in_stock) or (in_stock and abs(float(deal_price) - float(vip_prod.current_price or 0)) > 0.01)

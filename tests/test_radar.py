@@ -198,3 +198,50 @@ async def test_radar_deduplicates_across_rules_and_uses_24h_cooldown(mock_db, mo
         assert mock_db.log_deal_alert.call_args.kwargs["product_url"] == "https://casiostore.bhawar.com/products/gbd-300"
 
 
+@pytest.mark.asyncio
+async def test_radar_myntra_rule_passes_apply_discount_facet_without_typeerror(mock_db, mock_notifier):
+    """Ensure Myntra rules in radar.scan_all work with apply_discount_facet without crashing."""
+    test_settings = Settings(telegram_bot_token="tok", telegram_chat_id="123")
+    radar = StealRadar(test_settings, db=mock_db, notifier=mock_notifier)
+
+    r_myntra = RadarRule(
+        name="Casio Myntra 60%+ Steal Deals",
+        category="Watches",
+        query="casio",
+        brand="Casio",
+        platforms=["myntra"],
+        min_discount=60.0,
+        apply_discount_facet=False,
+        is_active=True,
+    )
+    mock_resp = MagicMock(status_code=200, text="<html><body>No myx</body></html>")
+
+    with patch("radar.DEFAULT_RADAR_RULES", [r_myntra]), \
+         patch("radar.SUPERCOIN_CATEGORY_RULES", []), \
+         patch("curl_cffi.requests.get", return_value=mock_resp) as mock_get, \
+         patch("scrapers.myntra.is_browser_fallback_disabled", return_value=True):
+        total = await radar.scan_all(only_platforms=["myntra"])
+        assert total == 0
+        called_url = mock_get.call_args.args[0]
+        assert "Brand:CASIO" in called_url
+        assert "Discount:" not in called_url
+
+
+@pytest.mark.asyncio
+async def test_prune_stale_price_logs_deletes_old_cutoff():
+    """Verify 30-day price_logs retention pruner targets only timestamps older than keep_days."""
+    from run_247_radar import _prune_stale_price_logs
+
+    mock_client = MagicMock()
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=False)
+    mock_client.delete = AsyncMock(return_value=MagicMock(status_code=204))
+
+    with patch("run_247_radar.httpx.AsyncClient", return_value=mock_client):
+        await _prune_stale_price_logs("https://example.supabase.co", {"apikey": "k"}, keep_days=30)
+        mock_client.delete.assert_awaited_once()
+        del_url = mock_client.delete.call_args.args[0]
+        assert "/rest/v1/price_logs?timestamp=lt." in del_url
+        assert del_url.endswith("Z")
+
+
