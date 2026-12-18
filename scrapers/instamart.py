@@ -9,7 +9,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
+import time
 from typing import Any, Optional
 from urllib.parse import parse_qs, quote, urlparse
 
@@ -275,7 +277,10 @@ class InstamartScraper(BaseScraper):
             "Accept-Language": "en-IN,en;q=0.9",
         }
 
-        for attempt in range(2):
+        max_attempts = 2 if (os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME")) else 4
+        for attempt in range(max_attempts):
+            if attempt > 0:
+                time.sleep(0.5)
             try:
                 resp = cffi_requests.get(
                     fetch_url,
@@ -308,9 +313,11 @@ class InstamartScraper(BaseScraper):
 
         return None
 
-    @staticmethod
     def _aggregate_pincode_results(
-        results: list[dict[str, Any]], url: str
+        self,
+        results: list[dict[str, Any]],
+        url: str,
+        target_pincodes: Optional[list[str]] = None,
     ) -> ScrapeResult:
         """Merge multi-pincode Instamart snapshots into a single canonical ScrapeResult."""
         in_stock_hits = [r for r in results if r["in_stock"]]
@@ -328,20 +335,27 @@ class InstamartScraper(BaseScraper):
             agg_in_stock = False
 
         base_title = str(best["title"]).strip()
+        by_pin = {r["pincode"]: r for r in results}
+        ordered_pins = target_pincodes or [r["pincode"] for r in results]
         summary_parts: list[str] = []
-        for entry in results:
-            pin = entry["pincode"]
-            lbl = entry["label"]
-            price_val = entry["price"]
-            if entry["in_stock"] and price_val is not None:
-                p_str = f"₹{price_val:,.0f}" if float(price_val).is_integer() else f"₹{price_val:,.2f}"
-                summary_parts.append(f"{pin} {lbl}: {p_str}")
+        for pin in ordered_pins:
+            entry = by_pin.get(pin)
+            if entry:
+                lbl = entry["label"]
+                price_val = entry["price"]
+                if entry["in_stock"] and price_val is not None:
+                    p_str = f"₹{price_val:,.0f}" if float(price_val).is_integer() else f"₹{price_val:,.2f}"
+                    summary_parts.append(f"{pin} {lbl}: {p_str}")
+                else:
+                    summary_parts.append(f"{pin} {lbl}: OOS")
             else:
-                summary_parts.append(f"{pin} {lbl}: OOS")
+                loc = self.config.get_location(pin)
+                lbl = str(loc.get("area") or loc.get("city") or pin) if loc.get("pincode") == pin else pin
+                summary_parts.append(f"{pin} {lbl}: --")
 
         annotated_title = (
             f"{base_title} ({' | '.join(summary_parts)})"
-            if len(summary_parts) > 1 or any(not e["in_stock"] for e in results)
+            if summary_parts
             else base_title
         )
         return ScrapeResult(
@@ -352,14 +366,21 @@ class InstamartScraper(BaseScraper):
             url=url,
         )
 
+    async def _probe_pincode_staggered(
+        self, fetch_url: str, pincode: str, delay_s: float
+    ) -> Optional[dict[str, Any]]:
+        if delay_s > 0:
+            await asyncio.sleep(delay_s)
+        return await asyncio.to_thread(self._fetch_pincode_sync, fetch_url, pincode)
+
     async def scrape(self, url: str) -> ScrapeResult:
         """Scrape Swiggy Instamart across target pincodes via stateless SSR HTTP requests."""
         fetch_url = url.split("#")[0]
         target_pincodes = self._resolve_target_pincodes(url)
 
         tasks = [
-            asyncio.to_thread(self._fetch_pincode_sync, fetch_url, pin)
-            for pin in target_pincodes
+            self._probe_pincode_staggered(fetch_url, pin, idx * 0.25)
+            for idx, pin in enumerate(target_pincodes)
         ]
         probe_outputs = await asyncio.gather(*tasks, return_exceptions=True)
         valid_results = [
@@ -368,7 +389,7 @@ class InstamartScraper(BaseScraper):
         ]
 
         if valid_results:
-            result = self._aggregate_pincode_results(valid_results, url)
+            result = self._aggregate_pincode_results(valid_results, url, target_pincodes=target_pincodes)
             logger.info(
                 "[%s] %s -> INR %s (%s)",
                 self.platform,
